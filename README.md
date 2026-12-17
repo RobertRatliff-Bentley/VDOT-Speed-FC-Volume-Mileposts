@@ -1,13 +1,13 @@
-# VDOT Speed Limits, Functional Class, Traffic Volume & Mileposts for MicroStation
+﻿# VDOT_SpeedLimits_FC_Volume_Mileposts
 
 Created by Robert Ratliff.
 
 A MicroStation tool that pulls live data from VDOT's public ArcGIS REST services and plots it into the active model:
 
-- **Speed limits** – zone centerlines in speed-sign colours with MUTCD R2-1 START / END sign cells
-- **Functional classification** – FHWA classes 1–7 + ramps, colour-coded, with an in-drawing legend
-- **Traffic volume (AADT)** – colour-coded by volume class, ADT labels, legend and a milepost table
-- **Mileposts** – LRS .0 / .5 milepost panels, leaders and road lines for a county + route
+- **Speed limits** â€“ zone centerlines in speed-sign colours with MUTCD R2-1 START / END sign cells
+- **Functional classification** â€“ FHWA classes 1â€“7 + ramps, colour-coded, with an in-drawing legend
+- **Traffic volume (AADT)** â€“ colour-coded by volume class, ADT labels, legend and a milepost table
+- **Mileposts** â€“ LRS .0 / .5 milepost panels, leaders and road lines for a county + route
 
 Search by the current view or by county / city, with a route drop-down. Every element carries an Item Type
 (`VDOT_GIS_Data`) holding its source attributes.
@@ -21,12 +21,12 @@ Website: https://robertratliff-bentley.github.io/VDOT-Speed-FC-Volume-Mileposts/
 | Python (MSPy + PyQt5) | `VDOT_SpeedLimits_FC_Volume_Mileposts.py` | MicroStation CONNECT / 2023+ with Python; Shapely 2.1.2 for mileposts |
 | VBA (MVBA) | `vba/` | Any MicroStation with VBA; Microsoft Forms 2.0 Object Library |
 
-### Python – run
+### Python â€“ run
 ```
 python load "C:\path\to\VDOT_SpeedLimits_FC_Volume_Mileposts.py"
 ```
 
-### VBA – setup
+### VBA â€“ setup
 See [`vba/README.txt`](vba/README.txt). Run with:
 ```
 vba run [VDOT_SpeedLimits_FC_Volume_Mileposts]VDOT_Speed_FC_Vol_MP.Main
@@ -42,4 +42,4 @@ The active model needs a Geographic Coordinate System (e.g. VA83-SF / VA83-NF); 
 - `VA_Jurisdictions/FeatureServer/0`
 - `LRS_Route_Master/FeatureServer/0`
 
-Data © Virginia Department of Transportation. This tool is not affiliated with or endorsed by VDOT.
+Data Â© Virginia Department of Transportation. This tool is not affiliated with or endorsed by VDOT.

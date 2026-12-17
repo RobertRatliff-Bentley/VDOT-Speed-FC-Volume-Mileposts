@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VDOT Speed Limits, FC, Volume &amp; Mileposts for MicroStation</title>
+<title>VDOT_SpeedLimits_FC_Volume_Mileposts</title>
 <meta name="description" content="MicroStation tool that plots VDOT speed limits, functional classification, traffic volume and LRS mileposts from VDOT's ArcGIS REST services.">
 <style>
 :root{--bg:#0f1720;--panel:#16212d;--line:#243344;--text:#e6edf3;--muted:#9aa9b8;--accent:#2f81f7}
@@ -14,6 +14,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .wrap{max-width:1080px;margin:0 auto;padding:0 24px}
 header{border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
 header .wrap{display:flex;align-items:center;justify-content:space-between;height:60px}
+.logo{background:#fff;border-radius:6px;padding:4px 8px;display:inline-flex;box-shadow:0 0 0 1px var(--line)}.logo img{display:block}
 .brand{font-weight:700;display:flex;gap:10px;align-items:center;color:var(--text)}
 nav a{margin-left:20px;color:var(--muted);font-size:15px}
 .hero{padding:72px 0 48px;display:grid;grid-template-columns:1.3fr 1fr;gap:40px;align-items:center}
@@ -47,13 +48,14 @@ footer{border-top:1px solid var(--line);padding:28px 0;color:var(--muted);font-s
 </head>
 <body>
 <header><div class="wrap">
-  <a class="brand" href="#"><svg width="26" height="26" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="20" rx="3" fill="#fff" stroke="#111" stroke-width="2"/><text x="12" y="17" font-size="9" font-weight="700" text-anchor="middle" fill="#111">55</text></svg>VDOT Speed &middot; FC &middot; Vol &middot; MP</a>
+  <a class="brand" href="#"><span class="logo"><img src="vdot-logo.png" alt="VDOT" width="77" height="21"></span>VDOT_SpeedLimits_FC_Volume_Mileposts</a>
   <nav><a href="#features">Features</a><a href="#legends">Colours</a><a href="#install">Install</a><a href="#data">Data</a><a href="https://github.com/RobertRatliff-Bentley/VDOT-Speed-FC-Volume-Mileposts">GitHub</a></nav>
 </div></header>
 
 <main class="wrap">
   <div class="hero">
     <div>
+      <span class="logo" style="padding:8px 14px;margin-bottom:18px"><img src="vdot-logo.png" alt="VDOT" width="154" height="42"></span>
       <h1>VDOT road data, plotted straight into MicroStation.</h1>
       <p>Speed limits with R2-1 signs, functional classification, traffic volume and LRS mileposts &mdash; pulled live from VDOT's public ArcGIS REST services, by county and route.</p>
       <a class="btn primary" href="https://github.com/RobertRatliff-Bentley/VDOT-Speed-FC-Volume-Mileposts/archive/refs/heads/main.zip">Download ZIP</a>
