@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VDOT Speed Limits, FC, Volume &amp; Mileposts for MicroStation</title>
+<meta name="description" content="MicroStation tool that plots VDOT speed limits, functional classification, traffic volume and LRS mileposts from VDOT's ArcGIS REST services.">
+<style>
+:root{--bg:#0f1720;--panel:#16212d;--line:#243344;--text:#e6edf3;--muted:#9aa9b8;--accent:#2f81f7}
+@media (prefers-color-scheme: light){:root{--bg:#f6f8fa;--panel:#fff;--line:#d8dee4;--text:#1f2328;--muted:#59636e;--accent:#0969da}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.6 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+header{border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+header .wrap{display:flex;align-items:center;justify-content:space-between;height:60px}
+.brand{font-weight:700;display:flex;gap:10px;align-items:center;color:var(--text)}
+nav a{margin-left:20px;color:var(--muted);font-size:15px}
+.hero{padding:72px 0 48px;display:grid;grid-template-columns:1.3fr 1fr;gap:40px;align-items:center}
+.hero h1{font-size:44px;line-height:1.15;margin:0 0 16px;letter-spacing:-.02em}
+.hero p{color:var(--muted);font-size:18px;margin:0 0 28px}
+.btn{display:inline-block;padding:11px 20px;border-radius:8px;font-weight:600;margin:0 10px 10px 0;border:1px solid var(--line)}
+.btn.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+.btn:hover{text-decoration:none;filter:brightness(1.08)}
+.signs{display:flex;gap:18px;justify-content:center}
+.sign{width:120px;height:150px;background:#fff;border:3px solid #111;border-radius:10px;color:#111;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:700;box-shadow:0 10px 30px rgba(0,0,0,.35);overflow:hidden}
+.sign small{font-size:15px;line-height:1.1;text-align:center}
+.sign b{font-size:54px;line-height:1}
+.sign .end{background:#111;color:#fff;width:100%;text-align:center;font-size:20px;margin:0 0 6px}
+section{padding:48px 0;border-top:1px solid var(--line)}
+h2{font-size:28px;margin:0 0 8px}
+.sub{color:var(--muted);margin:0 0 28px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px}
+.card h3{margin:0 0 6px;font-size:18px}
+.card p{margin:0;color:var(--muted);font-size:15px}
+.ramp{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:3px 10px;border-radius:99px;background:var(--bg);border:1px solid var(--line)}
+.chip i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font:13px/1.5 Consolas,monospace;margin:10px 0}
+ol{padding-left:20px;margin:8px 0}ol li{margin:4px 0;color:var(--muted)}ol li b{color:var(--text)}
+code{font-family:Consolas,monospace;font-size:.92em}
+footer{border-top:1px solid var(--line);padding:28px 0;color:var(--muted);font-size:14px}
+@media (max-width:820px){.hero,.cols{grid-template-columns:1fr}.hero h1{font-size:34px}nav{display:none}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a class="brand" href="#"><svg width="26" height="26" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="20" rx="3" fill="#fff" stroke="#111" stroke-width="2"/><text x="12" y="17" font-size="9" font-weight="700" text-anchor="middle" fill="#111">55</text></svg>VDOT Speed &middot; FC &middot; Vol &middot; MP</a>
+  <nav><a href="#features">Features</a><a href="#legends">Colours</a><a href="#install">Install</a><a href="#data">Data</a><a href="https://github.com/RobertRatliff-Bentley/VDOT-Speed-FC-Volume-Mileposts">GitHub</a></nav>
+</div></header>
+
+<main class="wrap">
+  <div class="hero">
+    <div>
+      <h1>VDOT road data, plotted straight into MicroStation.</h1>
+      <p>Speed limits with R2-1 signs, functional classification, traffic volume and LRS mileposts &mdash; pulled live from VDOT's public ArcGIS REST services, by county and route.</p>
+      <a class="btn primary" href="https://github.com/RobertRatliff-Bentley/VDOT-Speed-FC-Volume-Mileposts/archive/refs/heads/main.zip">Download ZIP</a>
+      <a class="btn" href="https://github.com/RobertRatliff-Bentley/VDOT-Speed-FC-Volume-Mileposts">View on GitHub</a>
+    </div>
+    <div class="signs">
+      <div class="sign"><small>SPEED<br>LIMIT</small><b>55</b></div>
+      <div class="sign"><div class="end">END</div><small>SPEED<br>LIMIT</small><b>35</b></div>
+    </div>
+  </div>
+
+  <section id="features">
+    <h2>Features</h2>
+    <p class="sub">One modern dialog with light / dark themes, available as a Python (MSPy + PyQt5) tool and a matching VBA (MVBA) macro.</p>
+    <div class="grid">
+      <div class="card"><h3>Speed limits</h3><p>Zone centerlines coloured by speed, with MUTCD R2-1 START and END sign cells (<code>VDOT_SPD_START</code> / <code>VDOT_SPD_END</code>) on their own levels.</p></div>
+      <div class="card"><h3>Functional classification</h3><p>FHWA classes 1&ndash;7 plus ramps, colour- and weight-coded, labelled, with a legend placed beside the roads.</p></div>
+      <div class="card"><h3>Traffic volume</h3><p>AADT colour-coded by volume class with ADT labels, a legend and a Route / From MP / To MP / ADT table.</p></div>
+      <div class="card"><h3>Mileposts</h3><p>LRS .0 / .5 milepost panels, leaders and road lines for a county and exact LRS route, with replace-previous support.</p></div>
+      <div class="card"><h3>County &amp; route search</h3><p>Pick a county or city, then a route from a drop-down &mdash; or search the current view.</p></div>
+      <div class="card"><h3>Item Types</h3><p>Every element carries <code>VDOT_GIS_Data</code> attributes: route, speed, class, ADT, mileposts, OBJECTID and source URL.</p></div>
+    </div>
+  </section>
+
+  <section id="legends">
+    <h2>Colour schemes</h2>
+    <p class="sub">The same colours are used in the dialog lists and in the drawing.</p>
+    <div class="grid">
+      <div class="card"><h3>Speed limit (mph)</h3><div class="ramp">
+        <span class="chip"><i style="background:#2ecc71"></i>&le;15</span><span class="chip"><i style="background:#27ae60"></i>25</span><span class="chip"><i style="background:#a3d977"></i>35</span><span class="chip"><i style="background:#f1c40f"></i>45</span><span class="chip"><i style="background:#f39c12"></i>55</span><span class="chip"><i style="background:#e74c3c"></i>65</span><span class="chip"><i style="background:#9b59b6"></i>70+</span></div></div>
+      <div class="card"><h3>Functional class</h3><div class="ramp">
+        <span class="chip"><i style="background:#e63946"></i>1 Interstate</span><span class="chip"><i style="background:#f77f00"></i>2 Fwy/Expwy</span><span class="chip"><i style="background:#ffc400"></i>3 Prin. Arterial</span><span class="chip"><i style="background:#b052c9"></i>4 Minor Arterial</span><span class="chip"><i style="background:#348ceb"></i>5 Major Collector</span><span class="chip"><i style="background:#2eb872"></i>6 Minor Collector</span><span class="chip"><i style="background:#96a0aa"></i>7 Local</span></div></div>
+      <div class="card"><h3>Traffic volume (AADT)</h3><div class="ramp">
+        <span class="chip"><i style="background:#2eb872"></i>&lt;1k</span><span class="chip"><i style="background:#a3d977"></i>1k&ndash;5k</span><span class="chip"><i style="background:#f1c40f"></i>5k&ndash;10k</span><span class="chip"><i style="background:#f77f00"></i>10k&ndash;20k</span><span class="chip"><i style="background:#e63946"></i>20k&ndash;40k</span><span class="chip"><i style="background:#be2882"></i>40k&ndash;80k</span><span class="chip"><i style="background:#6e3cc8"></i>80k+</span></div></div>
+    </div>
+  </section>
+
+  <section id="install">
+    <h2>Install &amp; run</h2>
+    <p class="sub">The active model needs a Geographic Coordinate System (e.g. VA83-SF / VA83-NF). The tool can assign one for you.</p>
+    <div class="cols">
+      <div class="card"><h3>Python version</h3>
+        <ol><li>MicroStation CONNECT / 2023+ with Python and PyQt5.</li><li>Optional for mileposts: Shapely 2.1.2 (the tab shows the pip command).</li><li>Key-in:</li></ol>
+        <pre>python load "C:\path\to\VDOT_SpeedLimits_FC_Volume_Mileposts.py"</pre>
+      </div>
+      <div class="card"><h3>VBA (MVBA) version</h3>
+        <ol><li><b>VBA DIALOG</b> &rarr; New &rarr; <code>VDOT_SpeedLimits_FC_Volume_Mileposts.mvba</code></li><li>Alt+F11, import every <code>.bas</code> and <code>clsEvt.cls</code> from <code>vba/</code>.</li><li>Insert a UserForm named <code>frmVDOT</code>; paste <code>frmVDOT.txt</code> into its code.</li><li>Reference <b>Microsoft Forms 2.0 Object Library</b>, compile, save.</li><li>Key-in:</li></ol>
+        <pre>vba run [VDOT_SpeedLimits_FC_Volume_Mileposts]VDOT_Speed_FC_Vol_MP.Main</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="data">
+    <h2>Data sources</h2>
+    <p class="sub">VDOT public ArcGIS REST services (<code>services.arcgis.com/p5v98VHDX9Atv3l7</code>).</p>
+    <div class="grid">
+      <div class="card"><h3>Posted speed limits</h3><p><code>VDOT_Posted_Speed_Limits</code> &mdash; updated weekly.</p></div>
+      <div class="card"><h3>Functional class</h3><p><code>Functional_Classification_on_LRS_23</code></p></div>
+      <div class="card"><h3>Traffic volume</h3><p><code>VDOT_Bidirectional_Traffic_Volume_2025</code> (also 2024 / current)</p></div>
+      <div class="card"><h3>Jurisdictions &amp; LRS</h3><p><code>VA_Jurisdictions</code>, <code>LRS_Route_Master</code></p></div>
+    </div>
+  </section>
+</main>
+
+<footer><div class="wrap">Created by Robert Ratliff. Data &copy; Virginia Department of Transportation. Not affiliated with or endorsed by VDOT.</div></footer>
+</body>
+</html>

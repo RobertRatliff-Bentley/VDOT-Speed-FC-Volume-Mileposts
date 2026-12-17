@@ -1,0 +1,2640 @@
+' ==========================================================================================
+'  frmVDOT  -  Speed Limits, Functional Class, Traffic Volume & Mileposts
+'  Created by Robert Ratliff.  MicroStation VBA port of VDOT_SpeedLimits_FC_Volume_Mileposts.py
+'
+'  Paste this whole file into the code window of a UserForm named frmVDOT.
+'  Every control is created at run time, so the form can be left empty in the designer.
+' ==========================================================================================
+Option Explicit
+
+Private Type CHOOSECOLOR_T
+    lStructSize As Long
+    hwndOwner As LongPtr
+    hInstance As LongPtr
+    rgbResult As Long
+    lpCustColors As LongPtr
+    Flags As Long
+    lCustData As LongPtr
+    lpfnHook As LongPtr
+    lpTemplateName As LongPtr
+End Type
+Private Declare PtrSafe Function ChooseColorW Lib "comdlg32.dll" (ByRef cc As CHOOSECOLOR_T) As Long
+Private Declare PtrSafe Function GetActiveWindow Lib "user32" () As LongPtr
+
+' ---- UI state ------------------------------------------------------------------------------
+Private mTheme As String
+Private mW As Single, mH As Single, mPW As Single, mRW As Single
+Private mEvts As Collection
+Private mAll As Collection
+Private mParts As Object       ' base -> Collection of controls
+Private mKind As Object        ' base -> btn/primary/danger/chip/seg/badge/toggle
+Private mOn As Object          ' base -> Boolean (toggles, chips, segs)
+Private mEn As Object          ' base -> Boolean (enabled)
+Private mSpin As Object        ' base -> Array(min, max, step, decimals, suffix)
+Private mFix As Object         ' control name -> fixed colour (values, swatches)
+Private mHex As Object         ' milepost line key -> "#RRGGBB"
+Private mBaseTop As Object     ' control name -> design Top (step 1 card relayout)
+Private mPh As Object          ' base -> placeholder label
+Private mAuto As Long
+Private mBlock As Boolean
+Private mTab As Long
+Private mMode As String
+Private mStatusKind As String
+Private mPillOk As Boolean
+Private mBusy As Boolean
+Private mShowCancel As Boolean
+Private mPlotWhat As String
+Private mCust(15) As Long
+
+' ---- data state ----------------------------------------------------------------------------
+Private mJuris As Object
+Private mRouteLabels() As String, mRouteMembers() As Variant, mRouteN As Long
+Private mFeats As Variant, mFcFeats As Variant, mVolFeats As Variant
+Private mFcCid() As Long, mVolCi() As Long
+Private mFcUnchecked As Object
+Private mFcRows As Variant
+Private mFcNote As String, mVolYear As String
+Private mLast As Collection
+
+Private mSpDisp As Variant, mSpRaw As Variant, mSpSortCol As Long, mSpSortDesc As Boolean
+Private mVoDisp As Variant, mVoRaw As Variant, mVoSortCol As Long, mVoSortDesc As Boolean
+Private mCountyDone As String
+
+' ---- milepost state ------------------------------------------------------------------------
+Private mMpLoaded As Boolean, mMpCounties As Variant, mMpSynced As String, mMpSyncedIndex As Long
+Private mMpLabels() As String, mMpMembers() As Variant, mMpKeys() As Variant, mMpN As Long
+Private mMpVariants As Variant, mMpRoute As Object, mMpPlan As Object, mMpBusy As Boolean
+Private mMpCountyIdx As Long
+
+Private Const BULLET As Long = 183
+Private Const SP_STRIP As Single = 16
+
+' =============================================================================== lifecycle
+Private Sub UserForm_Initialize()
+    mTheme = GetSetting("VDOT", "SpeedLimits", "theme", "dark")
+    If mTheme <> "light" Then mTheme = "dark"
+    Set mEvts = New Collection
+    Set mAll = New Collection
+    Set mParts = NewDict(): Set mKind = NewDict(): Set mOn = NewDict(): Set mEn = NewDict()
+    Set mSpin = NewDict(): Set mFix = NewDict(): Set mHex = NewDict(): Set mBaseTop = NewDict()
+    Set mPh = NewDict(): Set mFcUnchecked = NewDict(): Set mJuris = NewDict()
+    Set mLast = New Collection
+    mFeats = Array(): mFcFeats = Array(): mVolFeats = Array()
+    mMpCounties = Array(): mMpVariants = Array()
+    mMpSyncedIndex = -1
+    mMpCountyIdx = -1
+    mMode = "county"
+    mVoSortCol = 0
+    mSpSortCol = -1
+    Me.Caption = "VDOT " & APP_TITLE & "  -  Created by " & AUTHOR & "  (Build " & BUILD_DATE & ")"
+    Me.Width = 880
+    Me.Height = 600
+    mW = Me.InsideWidth
+    mH = Me.InsideHeight
+    mBlock = True
+    BuildUi
+    mBlock = False
+    ApplyTheme
+    InitStates
+    SetMode "county", True
+    ShowTab 0
+    RenderSpeed
+    RenderVol
+    RenderFc
+End Sub
+
+' Called by VDOT_Speed_FC_Vol_MP.Main after the form is shown
+Public Sub Startup()
+    RefreshGcs
+    SetStatus "Ready", ""
+    DoEvents
+    LoadCounties
+End Sub
+
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    Dim e As Variant
+    If mBusy Or mMpBusy Then
+        gCancel = True
+        Cancel = True
+        SetStatus "Cancelling" & ChrW(8230), "warn"
+        Exit Sub
+    End If
+    gCancel = True
+    For Each e In mEvts
+        Set e.Owner = Nothing
+    Next
+    Set mEvts = New Collection
+    FormClosed
+End Sub
+
+' =============================================================================== helpers
+Private Function T(ByVal k As String) As Long
+    T = ThemeColor(mTheme, k)
+End Function
+
+Private Function Ctl(ByVal nm As String) As Object
+    Set Ctl = Me.Controls(nm)
+End Function
+
+Private Function HasCtl(ByVal nm As String) As Boolean
+    Dim c As Object
+    On Error Resume Next
+    Set c = Me.Controls(nm)
+    HasCtl = (Err.Number = 0)
+    On Error GoTo 0
+End Function
+
+Private Function AddCtl(ByVal par As Object, ByVal progId As String, ByVal nm As String, ByVal l As Single, _
+                        ByVal tp As Single, ByVal w As Single, ByVal h As Single, ByVal role As String, _
+                        Optional ByVal base As String = "", Optional ByVal fs As Single = 9, _
+                        Optional ByVal bold As Boolean = False) As Object
+    Dim c As Object
+    mAuto = mAuto + 1
+    If Len(nm) = 0 Then nm = "c_" & mAuto
+    Set c = par.Controls.Add(progId, nm, True)
+    c.Left = l: c.Top = tp
+    If w > 0 Then c.Width = w
+    If h > 0 Then c.Height = h
+    c.Tag = role & "|" & base
+    On Error Resume Next
+    c.Font.Name = "Segoe UI"
+    c.Font.Size = fs
+    c.Font.Bold = bold
+    On Error GoTo 0
+    If Len(base) Then
+        If Not mParts.Exists(base) Then mParts.Add base, New Collection
+        mParts(base).Add c
+        If Not mEn.Exists(base) Then mEn(base) = True
+    End If
+    mAll.Add c
+    Set AddCtl = c
+End Function
+
+Private Function Lbl(ByVal par As Object, ByVal nm As String, ByVal l As Single, ByVal tp As Single, _
+                     ByVal w As Single, ByVal cap As String, Optional ByVal role As String = "text", _
+                     Optional ByVal fs As Single = 9, Optional ByVal bold As Boolean = False, _
+                     Optional ByVal base As String = "", Optional ByVal h As Single = 0) As Object
+    Dim c As Object
+    If h = 0 Then h = fs * 1.5 + 2
+    Set c = AddCtl(par, "Forms.Label.1", nm, l, tp, w, h, role, base, fs, bold)
+    c.Caption = cap
+    c.BackStyle = 0
+    c.WordWrap = False
+    c.BorderStyle = 0
+    Set Lbl = c
+End Function
+
+' Two-layer button / chip / segment / badge: <base>_bg (box) + <base>_tx (centred text)
+Private Sub Box(ByVal par As Object, ByVal base As String, ByVal l As Single, ByVal tp As Single, ByVal w As Single, _
+                ByVal h As Single, ByVal cap As String, ByVal kind As String, Optional ByVal fs As Single = 9, _
+                Optional ByVal bold As Boolean = False)
+    Dim bg As Object, tx As Object, th As Single
+    mKind(base) = kind
+    Set bg = AddCtl(par, "Forms.Label.1", base & "_bg", l, tp, w, h, "boxbg", base, fs, bold)
+    bg.Caption = ""
+    bg.BackStyle = 1
+    bg.BorderStyle = 1
+    th = fs * 1.36 + 1
+    Set tx = AddCtl(par, "Forms.Label.1", base & "_tx", l + 1, tp + (h - th) / 2, w - 2, th, "boxtx", base, fs, bold)
+    tx.Caption = cap
+    tx.BackStyle = 0
+    tx.TextAlign = 2
+    tx.WordWrap = False
+    Hook bg, base
+    Hook tx, base
+End Sub
+
+Private Sub Toggle(ByVal par As Object, ByVal base As String, ByVal l As Single, ByVal tp As Single, _
+                   ByVal cap As String, ByVal isOn As Boolean, Optional ByVal w As Single = 0)
+    Dim c As Object
+    mKind(base) = "toggle"
+    mOn(base) = isOn
+    Set c = AddCtl(par, "Forms.Label.1", base & "_tr", l, tp + 2, 26, 13, "track", base)
+    c.Caption = "": c.BackStyle = 1: c.BorderStyle = 0
+    Hook c, base
+    Set c = AddCtl(par, "Forms.Label.1", base & "_kn", l + IIf(isOn, 15, 2), tp + 4, 9, 9, "knob", base)
+    c.Caption = "": c.BackStyle = 1: c.BorderStyle = 0
+    Hook c, base
+    If w = 0 Then w = Len(cap) * 5.2 + 12
+    Set c = Lbl(par, base & "_tx", l + 32, tp, w, cap, "togtx", 9, False, base)
+    Hook c, base
+End Sub
+
+Private Sub Spin(ByVal par As Object, ByVal base As String, ByVal l As Single, ByVal tp As Single, ByVal w As Single, _
+                 ByVal vMin As Double, ByVal vMax As Double, ByVal stp As Double, ByVal dec As Long, _
+                 ByVal suffix As String, ByVal v As Double)
+    Dim tb As Object, sp As Object
+    mSpin(base) = Array(vMin, vMax, stp, dec, suffix)
+    Set tb = AddCtl(par, "Forms.TextBox.1", base, l, tp, w - 13, 18, "input", base)
+    tb.BorderStyle = 1: tb.SpecialEffect = 0
+    tb.TextAlign = 1
+    Set sp = AddCtl(par, "Forms.SpinButton.1", base & "_sp", l + w - 13, tp, 13, 18, "spin", base)
+    sp.Min = -1000000: sp.Max = 1000000: sp.Value = 0
+    Hook sp, base
+    Hook tb, base & "_txt"
+    SetNum base, v
+End Sub
+
+Private Function GetNum(ByVal base As String) As Double
+    Dim s As String, a As Variant, v As Double
+    a = mSpin(base)
+    s = Ctl(base).Text
+    If Len(a(4)) Then s = Replace(s, Trim$(a(4)), "")
+    s = Trim$(Replace(s, ",", ""))
+    v = Val(s)
+    If v < a(0) Then v = a(0)
+    If v > a(1) Then v = a(1)
+    GetNum = RoundTo(v, CLng(a(3)))
+End Function
+
+Private Sub SetNum(ByVal base As String, ByVal v As Double)
+    Dim a As Variant, f As String, ob As Boolean
+    a = mSpin(base)
+    If v < a(0) Then v = a(0)
+    If v > a(1) Then v = a(1)
+    If a(3) > 0 Then f = "0." & String(a(3), "0") Else f = "0"
+    ob = mBlock
+    mBlock = True
+    Ctl(base).Text = Format$(v, f) & a(4)
+    mBlock = ob
+End Sub
+
+Private Function Combo(ByVal par As Object, ByVal base As String, ByVal l As Single, ByVal tp As Single, _
+                       ByVal w As Single, ByVal sty As Long, Optional ByVal ph As String = "") As Object
+    Dim c As Object
+    Set c = AddCtl(par, "Forms.ComboBox.1", base, l, tp, w, 18, "input", base)
+    c.Style = sty
+    c.ListRows = 18
+    c.SpecialEffect = 0
+    c.BorderStyle = 1
+    If sty = 0 Then c.MatchEntry = 1
+    Hook c, base
+    If sty = 0 Or Len(ph) Then AddPh par, base, l, tp, w - 16, ph
+    Set Combo = c
+End Function
+
+Private Function TBox(ByVal par As Object, ByVal base As String, ByVal l As Single, ByVal tp As Single, _
+                      ByVal w As Single, ByVal txt As String, Optional ByVal ph As String = "") As Object
+    Dim c As Object
+    Set c = AddCtl(par, "Forms.TextBox.1", base, l, tp, w, 18, "input", base)
+    c.BorderStyle = 1
+    c.SpecialEffect = 0
+    c.Text = txt
+    Hook c, base
+    If Len(ph) Then AddPh par, base, l, tp, w, ph
+    Set TBox = c
+End Function
+
+Private Sub AddPh(ByVal par As Object, ByVal base As String, ByVal l As Single, ByVal tp As Single, _
+                  ByVal w As Single, ByVal ph As String)
+    Dim c As Object
+    Set c = Lbl(par, base & "_ph", l + 4, tp + 2.5, w - 6, ph, "ph", 9, False, base, 14)
+    Set mPh(base) = c
+    Hook c, base & "_ph"
+End Sub
+
+Private Sub SetPh(ByVal base As String, ByVal ph As String)
+    If mPh.Exists(base) Then mPh(base).Caption = ph
+    UpdatePh base
+End Sub
+
+Private Sub UpdatePh(ByVal base As String)
+    Dim c As Object
+    If Not mPh.Exists(base) Then Exit Sub
+    Set c = Ctl(base)
+    mPh(base).Visible = c.Visible And Len(c.Text) = 0
+End Sub
+
+Private Sub FocusCtl(ByVal base As String)
+    Dim c As Object
+    Set c = Ctl(base)
+    If Not c.Enabled Then Exit Sub
+    On Error Resume Next
+    c.SetFocus
+    If TypeName(c) = "ComboBox" Then c.DropDown
+End Sub
+
+Private Sub Hook(ByVal c As Object, ByVal key As String)
+    Dim e As clsEvt
+    Set e = New clsEvt
+    Select Case TypeName(c)
+        Case "Label": Set e.Lbl = c
+        Case "ComboBox": Set e.Cmb = c
+        Case "TextBox": Set e.Txt = c
+        Case "ListBox": Set e.Lst = c
+        Case "SpinButton": Set e.Spn = c
+        Case "Image": Set e.Img = c
+        Case Else: Exit Sub
+    End Select
+    e.Key = key
+    Set e.Owner = Me
+    mEvts.Add e
+End Sub
+
+Private Function IsOn(ByVal base As String) As Boolean
+    If mOn.Exists(base) Then IsOn = mOn(base)
+End Function
+
+Private Sub SetOn(ByVal base As String, ByVal v As Boolean)
+    mOn(base) = v
+    RepaintBase base
+End Sub
+
+Private Sub Enable(ByVal base As String, ByVal en As Boolean)
+    Dim c As Object
+    mEn(base) = en
+    If mParts.Exists(base) Then
+        For Each c In mParts(base)
+            Select Case TypeName(c)
+                Case "TextBox", "ComboBox", "ListBox", "SpinButton": c.Enabled = en
+            End Select
+        Next
+    End If
+    RepaintBase base
+End Sub
+
+Private Function IsEn(ByVal base As String) As Boolean
+    IsEn = True
+    If mEn.Exists(base) Then IsEn = mEn(base)
+End Function
+
+Private Sub ShowBase(ByVal base As String, ByVal vis As Boolean)
+    Dim c As Object
+    If mParts.Exists(base) Then
+        For Each c In mParts(base)
+            c.Visible = vis
+        Next
+    End If
+    UpdatePh base
+End Sub
+
+Private Sub SetCap(ByVal base As String, ByVal txt As String)
+    Ctl(base & "_tx").Caption = txt
+End Sub
+
+Private Sub SetVal(ByVal nm As String, ByVal txt As String, Optional ByVal clr As Long = -1)
+    If clr = -1 Then
+        If mFix.Exists(nm) Then mFix.Remove nm
+    Else
+        mFix(nm) = clr
+    End If
+    Ctl(nm).Caption = txt
+    Paint Ctl(nm)
+End Sub
+
+Private Sub RepaintBase(ByVal base As String)
+    Dim c As Object
+    If Not mParts.Exists(base) Then Exit Sub
+    For Each c In mParts(base)
+        Paint c
+    Next
+End Sub
+
+Private Function Dash() As String
+    Dash = ChrW(8212)
+End Function
+
+Private Function Ell() As String
+    Ell = ChrW(8230)
+End Function
+
+Private Function Dot() As String
+    Dot = "  " & ChrW(BULLET) & "  "
+End Function
+
+Private Function N0(ByVal v As Double) As String
+    N0 = Format$(v, "#,##0")
+End Function
+
+Private Function N1(ByVal v As Double) As String
+    N1 = Format$(v, "#,##0.0")
+End Function
+
+' =============================================================================== theme
+Private Sub ApplyTheme()
+    Dim c As Object
+    Me.BackColor = T("bg")
+    For Each c In mAll
+        Paint c
+    Next
+    If mTheme = "dark" Then
+        SetCap "theme", ChrW(9728) & "  Light"
+    Else
+        SetCap "theme", ChrW(9790) & "  Dark"
+    End If
+End Sub
+
+Private Sub ToggleTheme()
+    If mTheme = "dark" Then mTheme = "light" Else mTheme = "dark"
+    SaveSetting "VDOT", "SpeedLimits", "theme", mTheme
+    ApplyTheme
+End Sub
+
+Private Sub Paint(ByVal c As Object)
+    Dim p() As String, role As String, base As String, en As Boolean, nm As String
+    p = Split(c.Tag & "||", "|")
+    role = p(0): base = p(1)
+    If Len(role) = 0 Then Exit Sub
+    en = IsEn(base)
+    nm = c.Name
+    On Error Resume Next
+    Select Case role
+        Case "card"
+            c.BackColor = T("card"): c.BorderStyle = 1: c.BorderColor = T("border"): c.ForeColor = T("text")
+        Case "page"
+            c.BackColor = T("card"): c.BorderStyle = 0
+        Case "scroll"
+            c.BackColor = T("bg"): c.BorderStyle = 0
+        Case "line", "tabbar"
+            c.BackStyle = 1: c.BackColor = T("border")
+        Case "tabu"
+            c.BackStyle = 1: c.BackColor = T("accent")
+        Case "text", "title"
+            c.ForeColor = T("text")
+        Case "muted", "link", "ph"
+            c.ForeColor = T("muted")
+        Case "value"
+            If mFix.Exists(nm) Then c.ForeColor = mFix(nm) Else c.ForeColor = T("text")
+        Case "tab"
+            If CStr(mTab) = Mid$(nm, 4) Then c.ForeColor = T("text") Else c.ForeColor = T("muted")
+        Case "tile"
+            c.BackStyle = 1: c.BackColor = T("cardhi"): c.BorderStyle = 1: c.BorderColor = T("border")
+        Case "input"
+            c.BackColor = T("input")
+            c.ForeColor = IIf(en, T("text"), T("muted"))
+            c.BorderColor = T("border")
+        Case "report"
+            c.BackColor = T("input"): c.ForeColor = T("text"): c.BorderColor = T("border")
+        Case "hdr"
+            c.BackStyle = 1: c.BackColor = T("cardhi"): c.ForeColor = T("muted")
+        Case "spin"
+            c.BackColor = T("cardhi"): c.ForeColor = T("text")
+        Case "track"
+            c.BackColor = IIf(IsOn(base), T("accent"), T("knob_off"))
+        Case "knob"
+            c.BackColor = RGB(255, 255, 255)
+            c.Left = Ctl(base & "_tr").Left + IIf(IsOn(base), 15, 2)
+        Case "togtx"
+            c.ForeColor = IIf(en, T("text"), T("muted"))
+        Case "status"
+            Select Case mStatusKind
+                Case "ok": c.ForeColor = T("ok")
+                Case "warn": c.ForeColor = T("warn")
+                Case "err": c.ForeColor = T("err")
+                Case Else: c.ForeColor = T("muted")
+            End Select
+        Case "prog"
+            c.BackStyle = 1: c.BackColor = T("knob_off")
+        Case "progbar"
+            c.BackStyle = 1: c.BackColor = T("accent")
+        Case "pill"
+            c.BackStyle = 1: c.BackColor = T("cardhi")
+            c.ForeColor = IIf(mPillOk, T("ok"), T("err"))
+        Case "swatch"
+            c.BackStyle = 1: c.BorderStyle = 1: c.BorderColor = T("border")
+            If mFix.Exists(nm) Then c.BackColor = mFix(nm)
+        Case "img"
+            c.BackColor = RGB(255, 255, 255)
+        Case "boxbg", "boxtx"
+            PaintBox c, role, base
+    End Select
+End Sub
+
+Private Sub PaintBox(ByVal c As Object, ByVal role As String, ByVal base As String)
+    Dim back As Long, brd As Long, fore As Long, en As Boolean, isOn_ As Boolean
+    en = IsEn(base)
+    isOn_ = IsOn(base)
+    Select Case mKind(base)
+        Case "btn"
+            back = IIf(en, T("cardhi"), T("card")): brd = T("border"): fore = IIf(en, T("text"), T("muted"))
+        Case "primary"
+            If en Then
+                back = T("accent"): brd = T("accent"): fore = RGB(255, 255, 255)
+            Else
+                back = T("prim_dis"): brd = T("prim_dis"): fore = T("prim_dis_text")
+            End If
+        Case "danger"
+            If en Then
+                back = T("danger_bg"): brd = T("err"): fore = T("err")
+            Else
+                back = T("card"): brd = T("border"): fore = T("muted")
+            End If
+        Case "chip", "seg"
+            If isOn_ Then
+                back = IIf(mKind(base) = "chip", T("chip_on"), T("seg_on")): brd = T("accent"): fore = T("text")
+            Else
+                back = T("bg"): brd = T("border"): fore = T("muted")
+            End If
+        Case "badge"
+            back = T("accent"): brd = T("accent"): fore = RGB(255, 255, 255)
+        Case Else
+            back = T("cardhi"): brd = T("border"): fore = T("text")
+    End Select
+    If role = "boxbg" Then
+        c.BackColor = back
+        c.BorderColor = brd
+    Else
+        c.ForeColor = fore
+    End If
+End Sub
+
+' =============================================================================== status / progress
+Public Sub SetStatus(ByVal msg As String, Optional ByVal kind As String = "")
+    mStatusKind = kind
+    Ctl("status").Caption = msg
+    Paint Ctl("status")
+End Sub
+
+Public Sub SetProgress(ByVal cur As Double, ByVal total As Double)
+    Dim bar As Object, pr As Object
+    Set pr = Ctl("prog")
+    Set bar = Ctl("progbar")
+    pr.Visible = True
+    bar.Visible = True
+    If total <= 0 Then
+        bar.Width = pr.Width * 0.25
+    Else
+        If cur > total Then cur = total
+        bar.Width = DMax(1, pr.Width * cur / total)
+        If cur = 0 And total > LARGE_RESULT_WARNING And Len(mPlotWhat) = 0 Then
+            SetStatus "Large request (" & N0(total) & " features) " & ChrW(8211) & " this may take a minute" & Ell(), "warn"
+        End If
+    End If
+    If Len(mPlotWhat) Then SetStatus "Plotting " & mPlotWhat & " " & CLng(cur) & " of " & CLng(total) & Ell(), ""
+    DoEvents
+End Sub
+
+Private Sub HideProgress()
+    Ctl("prog").Visible = False
+    Ctl("progbar").Visible = False
+End Sub
+
+Private Function StatusText() As String
+    StatusText = Ctl("status").Caption
+End Function
+
+
+' =============================================================================== build UI
+Private Function Frm(ByVal par As Object, ByVal nm As String, ByVal l As Single, ByVal tp As Single, _
+                     ByVal w As Single, ByVal h As Single, ByVal role As String) As Object
+    Dim f As Object
+    Set f = AddCtl(par, "Forms.Frame.1", nm, l, tp, w, h, role)
+    f.Caption = ""
+    f.SpecialEffect = 0
+    If role = "card" Then f.BorderStyle = 1 Else f.BorderStyle = 0
+    Set Frm = f
+End Function
+
+Private Sub CardHead(ByVal par As Object, ByVal n As String, ByVal title As String)
+    Box par, "badge" & n, 12, 8, 22, 22, n, "badge", 9, True
+    Lbl par, "", 40, 10, 220, title, "title", 11, True
+End Sub
+
+Private Sub Tile(ByVal par As Object, ByVal nm As String, ByVal x As Single, ByVal y As Single, ByVal w As Single, _
+                 ByVal cap As String)
+    Dim c As Object
+    Set c = AddCtl(par, "Forms.Label.1", "", x, y, w, 40, "tile")
+    c.Caption = "": c.BackStyle = 1: c.BorderStyle = 1
+    Lbl par, "", x + 8, y + 4, w - 12, cap, "muted", 8
+    Lbl par, nm, x + 8, y + 16, w - 12, Dash(), "value", 12, True, "", 21
+End Sub
+
+Private Sub Tiles(ByVal par As Object, ByVal y As Single, ByVal names As Variant, ByVal caps As Variant)
+    Dim n As Long, i As Long, tw As Single
+    n = UBound(names) + 1
+    tw = (mPW - (n - 1) * 8) / n
+    For i = 0 To n - 1
+        Tile par, names(i), i * (tw + 8), y, tw, caps(i)
+    Next
+End Sub
+
+Private Function ScaleWidths(ByVal ws As Variant, ByVal total As Single) As Variant
+    Dim i As Long, s As Single, out() As Single
+    For i = 0 To UBound(ws): s = s + ws(i): Next
+    ReDim out(0 To UBound(ws))
+    For i = 0 To UBound(ws): out(i) = Int(ws(i) * total / s): Next
+    ScaleWidths = out
+End Function
+
+Private Sub Headers(ByVal par As Object, ByVal prefix As String, ByVal y As Single, ByVal caps As Variant, _
+                    ByVal ws As Variant, ByVal sortable As Boolean)
+    Dim i As Long, x As Single, c As Object
+    x = 0
+    For i = 0 To UBound(caps)
+        Set c = Lbl(par, prefix & i, x, y, ws(i), " " & caps(i), "hdr", 8, True, "", 16)
+        If sortable Then Hook c, prefix & i
+        x = x + ws(i)
+    Next
+    Set c = Lbl(par, prefix & "_rest", x, y, DMax(1, mPW - x), "", "hdr", 8, True, "", 16)
+End Sub
+
+Private Function ColWidths(ByVal ws As Variant, ByVal extra As Long) As String
+    Dim i As Long, s As String
+    For i = 0 To UBound(ws)
+        s = s & IIf(i > 0, ";", "") & CLng(ws(i)) & " pt"
+    Next
+    For i = 1 To extra
+        s = s & ";0 pt"
+    Next
+    ColWidths = s
+End Function
+
+Private Function MkList(ByVal par As Object, ByVal nm As String, ByVal y As Single, ByVal h As Single, _
+                      ByVal ws As Variant, ByVal multi As Long, Optional ByVal checks As Boolean = False) As Object
+    Dim c As Object
+    Set c = AddCtl(par, "Forms.ListBox.1", nm, 0, y, mPW, h, "input", nm)
+    c.ColumnCount = UBound(ws) + 2
+    c.ColumnWidths = ColWidths(ws, 1)
+    c.MultiSelect = multi
+    c.BorderStyle = 1
+    c.SpecialEffect = 0
+    c.IntegralHeight = False
+    If checks Then c.ListStyle = 1
+    Hook c, nm
+    Set MkList = c
+End Function
+
+Private Sub SignPreview(ByVal par As Object, ByVal x As Single, ByVal y As Single, ByVal isEnd As Boolean)
+    Dim c As Object
+    Set c = AddCtl(par, "Forms.Label.1", "", x, y, 40, 50, "fixed")
+    c.Caption = "": c.BackStyle = 1: c.BackColor = RGB(255, 255, 255): c.BorderStyle = 1: c.BorderColor = RGB(0, 0, 0)
+    If isEnd Then
+        Set c = AddCtl(par, "Forms.Label.1", "", x + 3, y + 3, 34, 11, "fixed", "", 7, True)
+        c.Caption = "END": c.BackStyle = 1: c.BackColor = RGB(0, 0, 0): c.ForeColor = RGB(255, 255, 255): c.TextAlign = 2
+        SignText par, x, y + 15, "SPEED", 5.5
+        SignText par, x, y + 22, "LIMIT", 5.5
+        SignText par, x, y + 29, "55", 12
+    Else
+        SignText par, x, y + 3, "SPEED", 6.5
+        SignText par, x, y + 12, "LIMIT", 6.5
+        SignText par, x, y + 22, "55", 15
+    End If
+End Sub
+
+Private Sub SignText(ByVal par As Object, ByVal x As Single, ByVal y As Single, ByVal s As String, ByVal fs As Single)
+    Dim c As Object
+    Set c = AddCtl(par, "Forms.Label.1", "", x + 1, y, 38, fs * 1.4 + 1, "fixed", "", fs, True)
+    c.Caption = s: c.BackStyle = 0: c.ForeColor = RGB(0, 0, 0): c.TextAlign = 2: c.WordWrap = False
+    c.Font.Name = "Arial"
+End Sub
+
+Private Function VolChipText(ByVal ci As Long) As String
+    Dim s As String
+    s = VolLabel(ci)
+    s = Replace(s, ",000", "k")
+    s = Replace(s, " - ", "-")
+    s = Replace(s, "< ", "<")
+    s = Replace(s, " +", "+")
+    VolChipText = s
+End Function
+
+Private Sub BuildUi()
+    Dim c As Object, ls As Object, c1 As Object, c2 As Object, rc As Object, pg As Object
+    Dim i As Long, x As Single, y As Single, ws As Variant, codes As Variant, labs As Variant
+    Dim prev As Long, lim As Variant, s As String, ci As Long, tx As Variant, tw As Variant
+
+    ' ---- header -------------------------------------------------------------------------
+    Set c = AddCtl(Me, "Forms.Image.1", "logo", 15, 10, 66, 26, "img")
+    c.PictureSizeMode = 3
+    c.BorderStyle = 0
+    On Error Resume Next
+    Set c.Picture = LoadPicture(LogoFile())
+    On Error GoTo 0
+    Hook c, "logo"
+    Lbl Me, "apptitle", 88, 11, mW - 380, APP_TITLE, "title", 13, True
+    Lbl Me, "subtitle", 15, 39, mW - 30, "Data from Virginia DOT" & Dot() & "speed zones plotted as MUTCD R2-1 signs" & _
+        Dot() & "Created by " & AUTHOR & Dot() & "Build " & BUILD_DATE, "muted", 8.5
+    Box Me, "theme", mW - 85, 12, 70, 22, "", "btn"
+    Ctl("theme_tx").Font.Name = "Segoe UI Symbol"
+    Box Me, "gcsbtn", mW - 171, 12, 78, 22, "Assign GCS" & Ell(), "btn"
+    Set c = Lbl(Me, "pill", mW - 345, 14, 170, "", "pill", 8.5, True, "", 18)
+    c.TextAlign = 2
+    c.BackStyle = 1
+
+    ' ---- left column (step 1) -------------------------------------------------------------
+    Set ls = Frm(Me, "leftscroll", 15, 56, 292, 470, "scroll")
+    ls.ScrollBars = 2
+    ls.KeepScrollBarsVisible = 0
+
+    Set c1 = Frm(ls, "card1", 0, 0, 274, 298, "card")
+    CardHead c1, "1", "Find roads"
+    Lbl c1, "", 12, 34, 240, "Search area", "muted", 8.5
+    Box c1, "segview", 12, 48, 126, 22, "Current view", "seg"
+    Box c1, "segcounty", 137, 48, 125, 22, "County / city", "seg"
+    Lbl c1, "countylbl", 12, 79, 50, "County", "text", 9, False, "countyrow"
+    Combo c1, "county", 64, 76, 198, 0, "Loading counties" & Ell()
+    Lbl c1, "routelbl", 12, 103, 50, "Route", "text"
+    Combo c1, "route", 64, 100, 198, 0, "Pick a county first"
+    Lbl c1, "routecount", 64, 121, 198, "", "muted", 8
+    Lbl c1, "typeslbl", 12, 140, 240, "Route types (speed zones)", "muted", 8.5
+    codes = RouteTypeCodes(): labs = RouteTypeLabels()
+    For i = 0 To 5
+        Box c1, "type" & codes(i), 12 + (i Mod 3) * 84, 154 + (i \ 3) * 24, 80, 20, labs(i), "chip", 8.5
+        mOn("type" & codes(i)) = True
+    Next
+    Lbl c1, "speedlbl", 12, 209, 40, "Speed", "text"
+    Spin c1, "minspeed", 56, 206, 90, 0, 85, 5, 0, " mph", 0
+    Lbl c1, "tolbl", 152, 209, 16, "to", "muted"
+    Spin c1, "maxspeed", 170, 206, 92, 0, 85, 5, 0, " mph", 75
+    Box c1, "fetch", 12, 234, 250, 26, "Fetch speed zones", "primary", 9.5, True
+    Box c1, "fcfetch2", 12, 266, 122, 22, "Functional class", "btn"
+    Box c1, "volfetch2", 140, 266, 122, 22, "Traffic volume", "btn"
+    For Each c In c1.Controls
+        If c.Top >= 96 Then mBaseTop(c.Name) = c.Top
+    Next
+
+    ' ---- right card (step 2) --------------------------------------------------------------
+    mRW = mW - 330
+    mPW = mRW - 26
+    Set rc = Frm(Me, "rightcard", 315, 56, mRW, 470, "card")
+    CardHead rc, "2", "Review & plot"
+    Box rc, "undo", mRW - 122, 8, 110, 22, "Remove last plot", "danger"
+    Enable "undo", False
+    tx = Array("Speed limits", "Functional classification", "Traffic volume", "Mileposts")
+    tw = Array(80, 150, 96, 70)
+    x = 12
+    For i = 0 To 3
+        Set c = Lbl(rc, "tab" & i, x, 36, tw(i), tx(i), "tab", 9.5, True, "", 15)
+        c.TextAlign = 2
+        Hook c, "tab" & i
+        x = x + tw(i) + 4
+    Next
+    Lbl rc, "tabu", 12, 51, 80, "", "tabu", 9, False, "", 2
+    Lbl rc, "tabbar", 12, 53, mRW - 24, "", "tabbar", 9, False, "", 1
+    For i = 0 To 3
+        Frm rc, "page" & i, 12, 58, mPW, 404, "page"
+    Next
+
+    ' ---- page 0: speed limits (scrolls; speed sign settings sit below the list) -----------
+    Set pg = Ctl("page0")
+    mPW = mPW - 16
+    Tiles pg, 0, Array("sp_zones", "sp_miles", "sp_range", "sp_common"), _
+          Array("Speed zones", "Zone miles", "Speed range", "Most common")
+    prev = 0: x = 0: i = 0
+    For Each lim In Array(15, 25, 35, 45, 55, 65, 999)
+        If prev = 0 Then
+            s = ChrW(8804) & lim
+        ElseIf lim < 999 Then
+            s = (prev + 5) & ChrW(8211) & lim
+        Else
+            s = (prev + 5) & "+"
+        End If
+        prev = lim
+        Set c = Lbl(pg, "lg" & i, x, 53, 16, "", "swatch", 9, False, "", 6)
+        mFix(c.Name) = SpeedRgb(CDbl(lim))
+        Lbl pg, "", x + 19, 48, 32, s, "muted", 8
+        x = x + 50: i = i + 1
+    Next
+    TBox pg, "spfilter", mPW - 160, 46, 160, "", "Filter results" & Ell()
+    ws = ScaleWidths(Array(45, 89, 60, 102, 102, 35, 67), mPW - 20)
+    Headers pg, "sph", 72, Array("Speed", "Route", "Type", "From", "To", "Miles", "Direction"), ws, True
+    Set c = Frm(pg, "spwrap", 0, 88, mPW, 284, "input")
+    c.BorderStyle = 1: c.ScrollBars = 2: c.KeepScrollBarsVisible = 0
+    Set c = MkList(c, "splist", 0, 284, ws, 2)
+    c.Left = SP_STRIP: c.Width = mPW - 18 - SP_STRIP: c.BorderStyle = 0
+    ws(0) = ws(0) - SP_STRIP
+    c.ColumnWidths = ColWidths(ws, 1)
+    Set c = Lbl(pg, "spempty", 0, 210, mPW, "Fetch speed zones to see them here.", "muted", 9.5)
+    c.TextAlign = 2
+
+    Set c2 = Frm(pg, "card2", 0, 380, mPW, 188, "card")
+    Lbl c2, "", 12, 10, 220, "Speed sign settings", "title", 11, True
+    Lbl c2, "", 12, 39, 72, "Sign width", "text"
+    Spin c2, "signw", 86, 36, 120, 0.01, 1000000, 1, 2, "", 20
+    Box c2, "autosize", 212, 36, 50, 18, "Auto", "btn", 8.5
+    Lbl c2, "", 12, 63, 72, "Line colour", "text"
+    Set c = Combo(c2, "colormode", 86, 60, 176, 2)
+    c.AddItem "Sign colours (white)"
+    c.AddItem "Colour by speed"
+    c.ListIndex = 0
+    Lbl c2, "", 12, 87, 72, "Line weight", "text"
+    Spin c2, "linew", 86, 84, 176, 0, 31, 1, 0, "", 4
+    Lbl c2, "", 12, 111, 72, "Level prefix", "text"
+    TBox c2, "prefix", 86, 108, 176, "VDOT_SPEED"
+    x = 288
+    SignPreview c2, x, 36, False
+    SignPreview c2, x + 46, 36, True
+    Toggle c2, "tstart", x + 96, 44, "START signs", True
+    Toggle c2, "tend", x + 96, 66, "END signs", True
+    Toggle c2, "tlines", x, 96, "Draw zone lines", True
+    Toggle c2, "tskip", x, 118, "Hide END where next zone starts", True
+    Toggle c2, "tstagger", x, 140, "Offset START right / END left", True
+    Toggle c2, "tlabels", x, 162, "Route / speed labels", False
+
+    Box pg, "plotsel", mPW - 232, 576, 110, 24, "Plot selected", "btn"
+    Box pg, "plotall", mPW - 116, 576, 116, 24, "Plot all", "primary", 9, True
+    Enable "plotsel", False
+    Enable "plotall", False
+    pg.ScrollBars = 2
+    pg.KeepScrollBarsVisible = 0
+    pg.ScrollHeight = 604
+    mPW = mPW + 16
+
+    ' ---- page 1: functional classification ------------------------------------------------
+    Set pg = Ctl("page1")
+    Lbl pg, "", 0, 3, 40, "Layers", "muted"
+    Box pg, "fcl0", 44, 0, 70, 20, "Prime", "chip", 8.5: mOn("fcl0") = True
+    Box pg, "fcl1", 118, 0, 80, 20, "Non-prime", "chip", 8.5: mOn("fcl1") = True
+    Box pg, "fcl2", 202, 0, 64, 20, "Ramps", "chip", 8.5: mOn("fcl2") = False
+    Box pg, "fcfetch", mPW - 150, 0, 150, 22, "Fetch functional class", "primary", 9, True
+    Lbl pg, "fcscope", 0, 27, mPW, "Uses the search area and route from step 1.", "muted", 8.5
+    Tiles pg, 42, Array("fc_segs", "fc_miles", "fc_classes", "fc_top"), _
+          Array("Segments", "Road miles", "Classes", "Most miles")
+    ws = ScaleWidths(Array(200, 70, 70, 160), mPW - 20)
+    Headers pg, "fch", 90, Array("Functional class", "Segments", "Miles", "Share of miles"), ws, False
+    Set c = MkList(pg, "fclist", 106, 170, ws, 1, True)
+    Toggle pg, "fcwbc", 0, 284, "Weight by class", True, 92
+    Spin pg, "fclinew", 128, 282, 50, 0, 31, 1, 0, "", 3
+    Toggle pg, "fcdash", 196, 284, "Dashed ramps", True, 80
+    Toggle pg, "fclegend", 316, 284, "Legend in view", True, 90
+    Toggle pg, "fclabels", 0, 308, "Label roads", True, 70
+    Lbl pg, "", 110, 311, 26, "Text", "muted"
+    Spin pg, "fctext", 138, 306, 70, 0.01, 1000000, 1, 2, "", 20
+    Lbl pg, "", mPW - 150, 311, 38, "Levels", "muted"
+    TBox pg, "fcprefix", mPW - 110, 306, 110, "VDOT_FC"
+    Box pg, "fcall", 0, 380, 80, 24, "Check all", "btn"
+    Box pg, "fcnone", 86, 380, 60, 24, "Clear", "btn"
+    Box pg, "fcplot", mPW - 200, 380, 200, 24, "Plot checked classes", "primary", 9, True
+    Enable "fcplot", False
+
+    ' ---- page 2: traffic volume -----------------------------------------------------------
+    Set pg = Ctl("page2")
+    Lbl pg, "", 0, 3, 28, "Year", "muted"
+    Set c = Combo(pg, "volyear", 30, 0, 72, 2)
+    For Each lim In VolYears()
+        c.AddItem lim
+    Next
+    c.ListIndex = 0
+    Toggle pg, "voldedupe", 114, 3, "Main direction only", True
+    Box pg, "volfetch", mPW - 150, 0, 150, 22, "Fetch traffic volume", "primary", 9, True
+    Lbl pg, "volscope", 0, 27, mPW - 260, "Uses the search area and route from step 1.", "muted", 8.5
+    Set c = Lbl(pg, "volcount", mPW - 300, 27, 300, "", "muted", 8.5)
+    c.TextAlign = 3
+    Tiles pg, 42, Array("vo_segs", "vo_miles", "vo_peak", "vo_avg", "vo_vmt"), _
+          Array("Segments", "Road miles", "Peak ADT", "Avg ADT (by miles)", "Daily VMT")
+    x = 0
+    For i = 0 To 7
+        If i = 7 Then ci = -1 Else ci = i
+        Box pg, "vc" & i, x, 88, 46, 18, VolChipText(ci), "chip", 7.5
+        mOn("vc" & i) = True
+        Ctl("vc" & i & "_tx").Left = x + 13
+        Ctl("vc" & i & "_tx").Width = 32
+        Set c = Lbl(pg, "vcsw" & i, x + 5, 93, 8, "", "swatch", 9, False, "", 8)
+        mFix(c.Name) = VolRgb(ci)
+        Hook c, "vc" & i
+        x = x + 48
+    Next
+    TBox pg, "volfilter", mPW - 130, 87, 130, "", "Filter route / location" & Ell()
+    ws = ScaleWidths(Array(63, 38, 38, 31, 47, 40, 34, 28, 91, 90), mPW - 20)
+    Headers pg, "voh", 112, Array("Route", "From MP", "To MP", "Miles", "ADT", "AAWDT", "Truck %", "K %", _
+                                  "Begins at", "Ends at"), ws, True
+    Set c = Frm(pg, "vowrap", 0, 128, mPW, 196, "input")
+    c.BorderStyle = 1: c.ScrollBars = 2: c.KeepScrollBarsVisible = 0
+    Set c = MkList(c, "volist", 0, 196, ws, 2)
+    c.Left = SP_STRIP: c.Width = mPW - 18 - SP_STRIP: c.BorderStyle = 0
+    ws(0) = ws(0) - SP_STRIP
+    c.ColumnWidths = ColWidths(ws, 1)
+    Set c = Lbl(pg, "voempty", 0, 220, mPW, "Fetch traffic volumes to see ADT by milepost here.", "muted", 9.5)
+    c.TextAlign = 2
+    Toggle pg, "volwbv", 0, 330, "Weight by volume", True, 96
+    Spin pg, "vollinew", 132, 328, 50, 0, 31, 1, 0, "", 3
+    Toggle pg, "vollegend", 196, 330, "ADT legend", True, 66
+    Toggle pg, "voltable", 300, 330, "Milepost table in drawing", True, 140
+    Toggle pg, "vollabels", 0, 354, "ADT labels", True, 70
+    Lbl pg, "", 110, 357, 26, "Text", "muted"
+    Spin pg, "voltext", 138, 352, 70, 0.01, 1000000, 1, 2, "", 20
+    Lbl pg, "", 0, 384, 38, "Levels", "muted"
+    TBox pg, "volprefix", 40, 380, 110, "VDOT_VOL"
+    Box pg, "volplotsel", mPW - 232, 380, 110, 24, "Plot selected", "btn"
+    Box pg, "volplot", mPW - 116, 380, 116, 24, "Plot shown", "primary", 9, True
+    Enable "volplotsel", False
+    Enable "volplot", False
+
+    ' ---- page 3: mileposts ----------------------------------------------------------------
+    Set pg = Ctl("page3")
+    Lbl pg, "", 0, 3, 100, "County", "muted"
+    Combo pg, "mpcounty", 110, 0, mPW - 110, 0, "Open this tab to load counties" & Ell()
+    Lbl pg, "", 0, 25, 100, "Road", "muted"
+    Combo pg, "mproad", 110, 22, mPW - 110, 2
+    Lbl pg, "", 0, 47, 108, "Direction / LRS route ID", "muted", 8.5
+    Combo pg, "mpvariant", 110, 44, mPW - 110, 2
+    Set c = Lbl(pg, "mpdetails", 110, 68, mPW - 110, "", "muted", 8.5, False, "", 30)
+    c.WordWrap = True
+    Lbl pg, "", 0, 105, 58, "Begin mile", "muted"
+    TBox pg, "mpbegin", 60, 102, 70, "", "auto"
+    Lbl pg, "", 140, 105, 48, "End mile", "muted"
+    TBox pg, "mpend", 190, 102, 70, "", "auto"
+    Lbl pg, "", 275, 105, 28, "Side", "muted"
+    Set c = Combo(pg, "mpside", 305, 102, 70, 2)
+    c.AddItem "Left": c.AddItem "Right": c.ListIndex = 0
+    Lbl pg, "", 0, 129, 58, "Panel width", "muted"
+    Spin pg, "mpwidth", 60, 126, 70, 0, 100000, 1, 2, "", 32.81
+    Lbl pg, "", 140, 129, 48, "Offset", "muted"
+    Spin pg, "mpoffset", 190, 126, 70, 0, 100000, 1, 2, "", 65.62
+    Lbl pg, "", 262, 129, 42, "Digit height", "muted", 8
+    Spin pg, "mptext", 305, 126, 70, 0, 100000, 1, 2, "", 8.2
+    Lbl pg, "", 110, 152, 200, "Level (created if missing)", "muted", 8.5
+    Lbl pg, "", mPW - 130, 152, 64, "Colour", "muted", 8.5
+    Lbl pg, "", mPW - 58, 152, 58, "Weight", "muted", 8.5
+    MpLineRow pg, "road", 166, "Road line", ROAD_LEVEL, "#FF0000", 8
+    MpLineRow pg, "tick", 190, "Milepost leader", TICK_LEVEL, "#FFFFFF", 8
+    MpLineRow pg, "county", 214, "", COUNTY_LEVEL, "#FFFF00", 5
+    Toggle pg, "mpdrawcounty", 0, 216, "Milepost county line", False, 80
+    Toggle pg, "mpcoords", 0, 240, "Label latitude / longitude and State Plane coordinates at each milepost", False, 380
+    Set c = AddCtl(pg, "Forms.TextBox.1", "mpreport", 0, 262, mPW, 110, "report", "mpreport")
+    c.MultiLine = True: c.WordWrap = False: c.ScrollBars = 3: c.Locked = True
+    c.BorderStyle = 1: c.SpecialEffect = 0
+    c.Font.Name = "Consolas": c.Font.Size = 9
+    Hook c, "mpreport"
+    AddPh pg, "mpreport", 0, 262, mPW, "Generation report appears here."
+    Lbl pg, "", 0, 385, mPW - 250, "Editable LRS reference annotations " & ChrW(8211) & " not an inventory of existing signs.", "muted", 8
+    Box pg, "mpcancel", mPW - 232, 380, 80, 24, "Cancel", "btn"
+    Box pg, "mpgen", mPW - 146, 380, 146, 24, "Generate mileposts", "primary", 9, True
+    Enable "mpcancel", False
+    Enable "mpgen", False
+
+    ' ---- footer ---------------------------------------------------------------------------
+    Set c = Lbl(Me, "status", 15, 532, mW - 275, "Ready", "status", 9, False, "", 16)
+    c.Font.Name = "Segoe UI Symbol"
+    Set c = Lbl(Me, "prog", mW - 255, 538, 170, "", "prog", 9, False, "", 6)
+    c.Visible = False
+    Set c = Lbl(Me, "progbar", mW - 255, 538, 40, "", "progbar", 9, False, "", 6)
+    c.Visible = False
+    Box Me, "cancel", mW - 75, 530, 60, 20, "Cancel", "btn"
+    ShowBase "cancel", False
+    tx = Array("Speed service", "Functional class service", "Traffic volume service", "LRS milepost service")
+    x = 15
+    For i = 0 To 3
+        Set c = Lbl(Me, "link" & i, x, 552, Len(tx(i)) * 4.6 + 16, tx(i) & " " & ChrW(8599), "link", 8)
+        c.Font.Name = "Segoe UI Symbol"
+        c.MousePointer = 99
+        Hook c, "link" & i
+        x = x + c.Width + 10
+    Next
+End Sub
+
+Private Sub MpLineRow(ByVal pg As Object, ByVal key As String, ByVal y As Single, ByVal cap As String, _
+                      ByVal lvl As String, ByVal hx As String, ByVal wt As Long)
+    Dim c As Object
+    If Len(cap) Then Lbl pg, "", 0, y + 3, 104, cap, "muted"
+    TBox pg, "mplv_" & key, 110, y, mPW - 130 - 8 - 110, lvl
+    Set c = Lbl(pg, "mpcol_" & key, mPW - 130, y, 64, "", "swatch", 9, False, "", 18)
+    mHex(key) = hx
+    mFix(c.Name) = HexToRgb(hx)
+    c.ControlTipText = "Line colour " & hx & " " & ChrW(8211) & " click to change"
+    c.MousePointer = 99
+    Hook c, "mpcol_" & key
+    Spin pg, "mpw_" & key, mPW - 58, y, 58, 0, 31, 1, 0, "", wt
+End Sub
+
+
+' =============================================================================== event dispatch
+' Every runtime control routes here through clsEvt.
+Public Sub OnEvt(ByVal key As String, ByVal evt As String)
+    If mBlock Then Exit Sub
+    On Error GoTo EH
+    If evt = "change" Then UpdatePh key
+    If Right$(key, 3) = "_ph" Then
+        FocusCtl Left$(key, Len(key) - 3)
+        Exit Sub
+    End If
+    If Right$(key, 4) = "_txt" Then
+        If evt = "enter" Then
+            key = Left$(key, Len(key) - 4)
+            SetNum key, GetNum(key)
+        End If
+        Exit Sub
+    End If
+    If Not IsEn(key) Then Exit Sub
+
+    If evt = "up" Or evt = "down" Then
+        Dim a As Variant
+        a = mSpin(key)
+        SetNum key, GetNum(key) + IIf(evt = "up", 1, -1) * a(2)
+        Exit Sub
+    End If
+
+    If mKind.Exists(key) Then
+        If mKind(key) = "toggle" Then
+            SetOn key, Not IsOn(key)
+            AfterToggle key
+            Exit Sub
+        End If
+        If mKind(key) = "chip" Then
+            SetOn key, Not IsOn(key)
+            If Left$(key, 2) = "vc" Then ApplyVolFilter
+            Exit Sub
+        End If
+    End If
+
+    If Left$(key, 4) = "vcsw" Then Exit Sub
+    If key Like "tab#" Then ShowTab CLng(Mid$(key, 4)): Exit Sub
+    If key = "tabu" Then Exit Sub
+    If Left$(key, 4) = "link" Then OpenLink CLng(Mid$(key, 5)): Exit Sub
+    If Left$(key, 3) = "sph" Then SortSpeed CLng(Mid$(key, 4)): Exit Sub
+    If Left$(key, 3) = "voh" Then SortVol CLng(Mid$(key, 4)): Exit Sub
+    If Left$(key, 6) = "mpcol_" Then PickColor Mid$(key, 7): Exit Sub
+
+    Select Case key
+        Case "theme": ToggleTheme
+        Case "gcsbtn": AssignGcs
+        Case "segview": If mMode <> "view" Then SetMode "view"
+        Case "segcounty": If mMode <> "county" Then SetMode "county"
+        Case "county"
+            If evt = "click" Or evt = "enter" Then
+                CountyChanged
+            ElseIf evt = "change" Then
+                If Len(CurrentCounty()) > 0 And CurrentCounty() <> mCountyDone And _
+                   Ctl("county").ListIndex >= 0 Then CountyChanged
+                UpdateFcScope
+            End If
+        Case "route"
+            If evt = "enter" Then
+                DoFetch
+            Else
+                UpdateFcScope
+                If evt = "click" Then MpFollowSearch
+            End If
+        Case "fetch": DoFetch
+        Case "fcfetch", "fcfetch2": FetchFc
+        Case "volfetch", "volfetch2": FetchVol
+        Case "cancel"
+            gCancel = True
+            SetStatus "Cancelling" & Ell(), "warn"
+        Case "autosize"
+            If Not HasGcs() Then
+                SetStatus "Assign a GCS to the model to size signs to the area.", "warn"
+            Else
+                AutoSize
+                SetStatus "Sign width set to " & GetNum("signw") & " to suit the area.", "ok"
+            End If
+        Case "undo": RemoveLast
+        Case "spfilter": If evt = "change" Then RenderSpeed
+        Case "splist": If evt = "change" Then SpSelChanged
+        Case "plotsel": PlotSpeedRows True
+        Case "plotall": PlotSpeedRows False
+        Case "fclist": If evt = "change" Then FcListChanged
+        Case "fcall"
+            mFcUnchecked.RemoveAll
+            PopulateFc
+        Case "fcnone"
+            Dim cid As Variant
+            mFcUnchecked.RemoveAll
+            For Each cid In FcIds()
+                mFcUnchecked(CLng(cid)) = True
+            Next
+            PopulateFc
+        Case "fcplot": PlotFcChecked
+        Case "volfilter": If evt = "change" Then ApplyVolFilter
+        Case "volist": If evt = "change" Then VoSelChanged
+        Case "volplotsel": PlotVolRows True
+        Case "volplot": PlotVolRows False
+        Case "mpcounty"
+            If evt = "click" Or evt = "enter" Or evt = "change" Then
+                If Ctl("mpcounty").ListIndex >= 0 And Ctl("mpcounty").ListIndex <> mMpCountyIdx Then MpCountyChanged
+            End If
+        Case "mproad": If evt = "change" Or evt = "click" Then MpRoadChanged
+        Case "mpvariant": If evt = "change" Or evt = "click" Then MpVariantChanged
+        Case "mpgen": MpGenerateClick
+        Case "mpcancel"
+            gCancel = True
+            SetStatus "Cancelling " & ChrW(8211) & " waiting for the current VDOT request to return" & Ell(), "warn"
+        Case "logo"
+            SetStatus APP_TITLE & Dot() & "Created by " & AUTHOR & Dot() & "Build " & BUILD_DATE, ""
+    End Select
+    Exit Sub
+EH:
+    SetStatus ChrW(9888) & "  " & Err.Description, "err"
+End Sub
+
+Private Sub AfterToggle(ByVal key As String)
+    Select Case key
+        Case "fcwbc": Enable "fclinew", Not IsOn("fcwbc")
+        Case "fclabels": Enable "fctext", IsOn("fclabels")
+        Case "volwbv": Enable "vollinew", Not IsOn("volwbv")
+        Case "vollabels": Enable "voltext", IsOn("vollabels")
+    End Select
+End Sub
+
+Private Sub OpenLink(ByVal i As Long)
+    Dim u As String
+    Select Case i
+        Case 0: u = SERVICE_URL
+        Case 1: u = FC_URL
+        Case 2: u = VolUrl(CStr(VolYears()(0)))
+        Case Else: u = Left$(ROUTES_URL, InStrRev(ROUTES_URL, "/") - 1)
+    End Select
+    CreateObject("Shell.Application").ShellExecute u
+End Sub
+
+' =============================================================================== GCS
+Private Sub RefreshGcs()
+    Dim p As Object
+    Set p = Ctl("pill")
+    If HasGcs() Then
+        mPillOk = True
+        p.Caption = ChrW(9679) & "  GCS  " & GcsName()
+        ShowBase "gcsbtn", False
+        p.Left = mW - 259
+    Else
+        mPillOk = False
+        p.Caption = ChrW(9679) & "  No GCS on model"
+        ShowBase "gcsbtn", True
+        p.Left = mW - 345
+    End If
+    Paint p
+End Sub
+
+Private Sub AssignGcs()
+    On Error Resume Next
+    CadInputQueue.SendKeyin "GCS DIALOG OPEN"
+    On Error GoTo 0
+    MsgBox "The active model needs a Geographic Coordinate System to place VDOT data." & vbLf & vbLf & _
+           "In the Geographic Coordinate System dialog choose From Library and pick one of:" & vbLf & _
+           "   VA83-SF  (Virginia State Plane South, US ft)" & vbLf & _
+           "   VA83-NF  (Virginia State Plane North, US ft)" & vbLf & _
+           "   VA83-S   (Virginia State Plane South, metres)" & vbLf & _
+           "   VA83-N   (Virginia State Plane North, metres)" & vbLf & vbLf & _
+           "(If the dialog did not open: Settings > Drawing > Geographic Coordinate System.)" & vbLf & _
+           "Click OK when done.", vbInformation, "Assign Geographic Coordinate System"
+    RefreshGcs
+    If mPillOk Then SetStatus "Assigned GCS " & GcsName() & " to the active model.", "ok"
+End Sub
+
+' =============================================================================== county / route
+Private Sub LoadCounties()
+    Dim vals As Variant, d As Object, i As Long, n As String, keys() As Variant, idx() As Long
+    Dim names() As String, cnt As Long, c As Object, g As Long, prev As Long, page As Object, feats As Variant
+    Dim a As Object
+    On Error GoTo EH
+    SetPh "county", "Loading counties" & Ell()
+    vals = DistinctValues(SERVICE_URL, "FROM_JURISDICTION")
+    Set d = NewDict()
+    d.CompareMode = 1
+    For i = 0 To ArrLen(vals) - 1
+        n = Trim$(CStr(vals(i)))
+        If Len(n) > 0 And LCase$(n) <> "statewide" Then
+            If Not d.Exists(n) Then d(n) = True
+        End If
+    Next
+    cnt = d.Count
+    Set c = Ctl("county")
+    mBlock = True
+    c.Clear
+    If cnt > 0 Then
+        ReDim keys(0 To cnt - 1)
+        ReDim names(0 To cnt - 1)
+        i = 0
+        For Each vals In d.Keys
+            names(i) = vals
+            keys(i) = Array(JurisSortKey(names(i)))
+            i = i + 1
+        Next
+        idx = SortIndex(keys)
+        prev = -999
+        For i = 0 To cnt - 1
+            g = JurisGroup(names(idx(i)))
+            If prev <> -999 And g <> prev Then c.AddItem String(24, ChrW(9472))
+            prev = g
+            c.AddItem names(idx(i))
+        Next
+    End If
+    c.Text = ""
+    mBlock = False
+
+    On Error Resume Next
+    Set page = HttpJson(JURIS_URL & "/query", Qs("where", "1=1", "outFields", "NAMELSAD,JURIS_CODE", _
+                        "returnGeometry", "false", "resultRecordCount", "2000", "f", "json"))
+    If Err.Number = 0 Then
+        feats = JArr(page, "features")
+        For i = 0 To ArrLen(feats) - 1
+            Set a = Attrs(feats(i))
+            If JHas(a, "NAMELSAD") And JHas(a, "JURIS_CODE") Then mJuris(JurisKey(JStr(a, "NAMELSAD"))) = JStr(a, "JURIS_CODE")
+        Next
+    End If
+    Err.Clear
+    On Error GoTo EH
+
+    SetPh "county", "Choose a county or city" & Ell() & "  (" & cnt & ")"
+    If StatusText() = "Ready" Then SetStatus "Loaded " & cnt & " counties, cities and towns.", ""
+    Exit Sub
+EH:
+    mBlock = False
+    SetPh "county", "Counties unavailable " & ChrW(8211) & " reopen to retry"
+    SetStatus ChrW(9888) & "  Could not load counties: " & Err.Description, "err"
+End Sub
+
+Private Function IsSep(ByVal s As String) As Boolean
+    IsSep = Left$(s, 1) = ChrW(9472)
+End Function
+
+Private Function CurrentCounty() As String
+    Dim c As Object, i As Long, t As String
+    Set c = Ctl("county")
+    t = Trim$(c.Text)
+    If Len(t) = 0 Or IsSep(t) Then Exit Function
+    For i = 0 To c.ListCount - 1
+        If StrComp(c.List(i), t, vbTextCompare) = 0 Then
+            CurrentCounty = c.List(i)
+            Exit Function
+        End If
+    Next
+End Function
+
+Private Sub SetMode(ByVal m As String, Optional ByVal noLoad As Boolean = False)
+    mMode = m
+    SetOn "segview", m = "view"
+    SetOn "segcounty", m = "county"
+    ShowBase "countyrow", m = "county"
+    ShowBase "county", m = "county"
+    If m <> "county" Then
+        mBlock = True
+        Ctl("route").Clear
+        mBlock = False
+        mRouteN = 0
+        mCountyDone = ""
+        SetVal "routecount", ""
+        Ctl("route").ControlTipText = ""
+        SetPh "route", "Route (optional)" & Ell() & "  e.g. I-81, US-29, VA-7"
+    Else
+        If mRouteN = 0 And Len(CurrentCounty()) > 0 And Not noLoad Then
+            CountyChanged
+        ElseIf mRouteN = 0 Then
+            SetPh "route", "Pick a county first"
+        End If
+    End If
+    Relayout
+    UpdateFcScope
+End Sub
+
+Private Sub Relayout()
+    Dim shift As Single, k As Variant, c1 As Object
+    If mMode = "county" Then shift = 0 Else shift = -24
+    For Each k In mBaseTop.Keys
+        Ctl(CStr(k)).Top = mBaseTop(k) + shift
+    Next
+    Set c1 = Ctl("card1")
+    c1.Height = 298 + shift
+    Ctl("leftscroll").ScrollHeight = c1.Top + c1.Height + 4
+End Sub
+
+Private Sub CountyChanged()
+    Dim county As String, vals As Variant, q As String, c As Object, i As Long
+    Set c = Ctl("county")
+    If IsSep(c.Text) Then
+        mBlock = True: c.Text = "": mBlock = False
+        UpdatePh "county"
+        Exit Sub
+    End If
+    county = CurrentCounty()
+    If Len(county) = 0 Then Exit Sub
+    If county = mCountyDone And mRouteN > 0 Then Exit Sub
+    If mMode <> "county" Then SetMode "county", True
+    Set c = Ctl("route")
+    mBlock = True
+    c.Clear
+    mBlock = False
+    mRouteN = 0
+    SetPh "route", "Loading routes in " & county & Ell()
+    SetStatus "Loading routes in " & county & Ell(), ""
+    DoEvents
+    q = SqlStr(county)
+    vals = DistinctValues(SERVICE_URL, "ROUTE_COMMON_NAME", "FROM_JURISDICTION = " & q & " OR TO_JURISDICTION = " & q)
+    If ArrLen(vals) > 0 Then
+        GroupRoutes vals, mRouteLabels, mRouteMembers
+        mRouteN = UBound(mRouteLabels) - LBound(mRouteLabels) + 1
+    Else
+        mRouteN = 0
+    End If
+    mCountyDone = county
+    mBlock = True
+    c.AddItem "All routes in " & county
+    For i = 0 To mRouteN - 1
+        c.AddItem mRouteLabels(LBound(mRouteLabels) + i)
+    Next
+    c.Text = ""
+    mBlock = False
+    SetPh "route", "Choose a route" & Ell()
+    c.ControlTipText = "Pick a route, or leave blank to search all routes in " & county
+    SetVal "routecount", mRouteN & " routes with posted speed zones"
+    SetStatus "Loaded " & mRouteN & " routes in " & county & ".", ""
+    UpdateFcScope
+    MpFollowSearch
+End Sub
+
+' Returns the route text; names receives the exact ROUTE_COMMON_NAME values (or Empty)
+Private Function RouteChoice(ByRef names As Variant) As String
+    Dim c As Object, t As String, i As Long
+    names = Empty
+    Set c = Ctl("route")
+    t = Trim$(c.Text)
+    If Len(t) = 0 Then Exit Function
+    For i = 0 To c.ListCount - 1
+        If StrComp(c.List(i), t, vbTextCompare) = 0 Then
+            If i = 0 Then Exit Function
+            names = mRouteMembers(LBound(mRouteMembers) + i - 1)
+            RouteChoice = c.List(i)
+            Exit Function
+        End If
+    Next
+    RouteChoice = t
+End Function
+
+Private Function HasRouteChoice() As Boolean
+    Dim names As Variant, t As String
+    t = RouteChoice(names)
+    HasRouteChoice = Len(t) > 0 Or ArrLen(names) > 0
+End Function
+
+Private Sub UpdateFcScope()
+    Dim area As String, names As Variant, t As String, s As String
+    Select Case mMode
+        Case "view": area = "current view"
+        Case Else
+            area = CurrentCounty()
+            If Len(area) = 0 Then area = "pick a county"
+    End Select
+    t = RouteChoice(names)
+    s = "Area: " & area
+    If Len(t) > 0 Or ArrLen(names) > 0 Then s = s & Dot() & "Route: " & t
+    s = s & "     (set in step 1)"
+    SetVal "fcscope", s
+    SetVal "volscope", s
+End Sub
+
+' =============================================================================== fetch
+Private Function ViewEnvelope(ByRef env As Variant) As Boolean
+    env = Empty
+    If Not HasGcs() Then
+        SetStatus "Assign a GCS to the model to query by view.", "err"
+        Exit Function
+    End If
+    env = ViewEnvelopeLL()
+    If IsEmpty(env) Then
+        SetStatus "No active view found.", "err"
+        Exit Function
+    End If
+    ViewEnvelope = True
+End Function
+
+' Runs the jobs with the busy UI; returns False (status already set) on failure / cancel
+Private Function RunJobs(ByVal jobs As Collection, ByRef feats As Variant) As Boolean
+    SetBusy True, True
+    gCancel = False
+    On Error GoTo EH
+    feats = FetchJobs(jobs)
+    RunJobs = True
+Done:
+    SetBusy False
+    HideProgress
+    Exit Function
+EH:
+    If Err.Number = vbObjectError + 700 Then
+        SetStatus ChrW(9888) & "  " & Err.Description, "warn"
+    Else
+        SetStatus ChrW(9888) & "  " & Err.Description, "err"
+    End If
+    Resume Done
+End Function
+
+Private Sub DoFetch()
+    Dim codes As Variant, sel() As String, nSel As Long, i As Long, types As Variant
+    Dim names As Variant, route As String, env As Variant, county As String, jobs As Collection, feats As Variant
+    RefreshGcs
+    route = RouteChoice(names)
+    codes = RouteTypeCodes()
+    ReDim sel(0 To 5)
+    For i = 0 To 5
+        If IsOn("type" & codes(i)) Then sel(nSel) = codes(i): nSel = nSel + 1
+    Next
+    If nSel = 0 Then SetStatus "Select at least one route type.", "warn": Exit Sub
+    If GetNum("minspeed") > GetNum("maxspeed") Then
+        SetStatus "Minimum speed is greater than maximum speed.", "warn": Exit Sub
+    End If
+    Select Case mMode
+        Case "view"
+            If Not ViewEnvelope(env) Then Exit Sub
+        Case "county"
+            county = CurrentCounty()
+            If Len(county) = 0 Then
+                SetStatus "Choose a county or city from the list.", "warn"
+                FocusCtl "county"
+                Exit Sub
+            End If
+    End Select
+    If nSel < 6 Then
+        ReDim Preserve sel(0 To nSel - 1)
+        types = sel
+    Else
+        types = Array()
+    End If
+    Set jobs = New Collection
+    jobs.Add NewJob(SERVICE_URL, BuildWhere(route, types, CLng(GetNum("minspeed")), CLng(GetNum("maxspeed")), _
+                    county, names), env, OUT_FIELDS, "speed", "speed zones")
+    If Not RunJobs(jobs, feats) Then Exit Sub
+    mFeats = feats
+    PopulateSpeed
+    ShowTab 0
+    If ArrLen(mFeats) > 0 Then
+        AutoSize
+        SetStatus "Loaded " & N0(ArrLen(mFeats)) & " speed zones from VDOT" & Dot() & "sign width set to " & _
+                  GetNum("signw") & " to suit the area.", "ok"
+    Else
+        SetStatus "No speed zones matched your search.", "warn"
+    End If
+End Sub
+
+Private Sub AutoSize()
+    Dim ext As Double
+    If Not HasGcs() Then Exit Sub
+    If ArrLen(mFeats) > 0 Then ext = ExtentMaster(mFeats)
+    If ext > 0 Then
+        SetNum "signw", Nice(DMax(ext / 35#, 5#))
+    Else
+        ext = ViewWidthMaster()
+        If ext > 0 Then SetNum "signw", Nice(ext / 45#)
+    End If
+End Sub
+
+Private Sub AutoText(ByVal feats As Variant, ByVal spin As String)
+    Dim ext As Double
+    If Not HasGcs() Or ArrLen(feats) = 0 Then Exit Sub
+    ext = ExtentMaster(feats)
+    If ext > 0 Then SetNum spin, Nice(DMax(ext / 250#, 2#))
+End Sub
+
+Private Sub FetchFc()
+    Dim lids As Collection, lid As Variant, names As Variant, t As String, rw As String, note As String
+    Dim env As Variant, county As String, code As String, q As String, jobs As Collection, clauses As Collection
+    Dim useEnv As Variant, labs As Variant, feats As Variant, i As Long
+    RefreshGcs
+    Set lids = New Collection
+    For i = 0 To 2
+        If IsOn("fcl" & i) Then lids.Add i
+    Next
+    If lids.Count = 0 Then SetStatus "Select at least one functional-class layer.", "warn": Exit Sub
+    t = RouteChoice(names)
+    If Len(t) > 0 Or ArrLen(names) > 0 Then
+        If ArrLen(names) > 0 Then rw = FcRouteWhere(names) Else rw = FcRouteWhere(Array(NormalizeRoute(t)))
+        If Len(rw) = 0 Then note = "  (route filter skipped " & ChrW(8211) & " only numbered routes can be matched)"
+    End If
+    Select Case mMode
+        Case "view"
+            If Not ViewEnvelope(env) Then Exit Sub
+        Case "county"
+            county = CurrentCounty()
+            If Len(county) = 0 Then SetStatus "Choose a county or city from the list.", "warn": Exit Sub
+            If mJuris.Exists(JurisKey(county)) Then code = mJuris(JurisKey(county))
+    End Select
+
+    SetBusy True, True
+    On Error GoTo EH
+    If Len(county) > 0 Then
+        SetStatus "Finding the extent of " & county & Ell(), ""
+        If Len(code) > 0 Then env = QueryExtent(JURIS_URL, "JURIS_CODE = " & SqlStr(code))
+        If IsEmpty(env) Then
+            q = SqlStr(county)
+            env = QueryExtent(SERVICE_URL, "FROM_JURISDICTION = " & q & " OR TO_JURISDICTION = " & q)
+        End If
+        If IsEmpty(env) Then Err.Raise vbObjectError + 710, "FC", "Could not determine the extent of " & county & "."
+    End If
+    On Error GoTo 0
+    SetBusy False
+    labs = Array("prime", "non-prime", "ramps")
+    Set jobs = New Collection
+    For Each lid In lids
+        Set clauses = New Collection
+        If Len(rw) > 0 Then clauses.Add rw
+        useEnv = env
+        If Len(code) > 0 And lid <> 2 Then
+            clauses.Add "JURIS_NO = " & SqlStr(code)
+            useEnv = Empty
+        End If
+        q = JoinCol(clauses, " AND ")
+        If Len(q) = 0 Then q = "1=1"
+        jobs.Add NewJob(FC_URL & "/" & lid, q, useEnv, IIf(lid = 2, FC_FIELDS_RAMP, FC_FIELDS_MAIN), CLng(lid), _
+                        labs(lid) & " functional class")
+    Next
+    mFcNote = note
+    If Not RunJobs(jobs, feats) Then Exit Sub
+    mFcFeats = feats
+    PopulateFc
+    AutoText mFcFeats, "fctext"
+    ShowTab 1
+    If ArrLen(mFcFeats) > 0 Then
+        SetStatus "Loaded " & N0(ArrLen(mFcFeats)) & " functional-class segments." & mFcNote, "ok"
+    Else
+        SetStatus "No functional-class segments found." & mFcNote, "warn"
+    End If
+    Exit Sub
+EH:
+    SetBusy False
+    HideProgress
+    SetStatus ChrW(9888) & "  " & Err.Description, "err"
+End Sub
+
+Private Sub FetchVol()
+    Dim names As Variant, t As String, env As Variant, county As String, jobs As Collection, feats As Variant
+    RefreshGcs
+    t = RouteChoice(names)
+    Select Case mMode
+        Case "view"
+            If Not ViewEnvelope(env) Then Exit Sub
+        Case "county"
+            county = CurrentCounty()
+            If Len(county) = 0 Then
+                SetStatus "Choose a county or city from the list.", "warn"
+                FocusCtl "county"
+                Exit Sub
+            End If
+    End Select
+    mVolYear = Ctl("volyear").Text
+    Set jobs = New Collection
+    jobs.Add NewJob(VolUrl(mVolYear), VolWhere(county, names, t, IsOn("voldedupe")), env, VOL_FIELDS, "vol", _
+                    mVolYear & " traffic volumes")
+    If Not RunJobs(jobs, feats) Then Exit Sub
+    mVolFeats = feats
+    PopulateVol
+    AutoText mVolFeats, "voltext"
+    ShowTab 2
+    If ArrLen(mVolFeats) > 0 Then
+        SetStatus "Loaded " & N0(ArrLen(mVolFeats)) & " traffic-volume segments (ADT " & mVolYear & ").", "ok"
+    Else
+        SetStatus "No traffic-volume segments matched your search.", "warn"
+    End If
+End Sub
+
+Private Sub SetBusy(ByVal b As Boolean, Optional ByVal showCancel As Boolean = False)
+    Dim k As Variant
+    mBusy = b
+    For Each k In Array("fetch", "fcfetch", "fcfetch2", "volfetch", "volfetch2")
+        Enable CStr(k), Not b
+    Next
+    ShowBase "cancel", b And showCancel
+    Enable "plotall", Not b And Ctl("splist").ListCount > 0
+    Enable "plotsel", Not b And SelCount("splist") > 0
+    Enable "volplot", Not b And Ctl("volist").ListCount > 0
+    Enable "volplotsel", Not b And SelCount("volist") > 0
+    FcUpdatePlotBtn
+    If b Then
+        SetProgress 0, 0
+    Else
+        HideProgress
+    End If
+    DoEvents
+End Sub
+
+' =============================================================================== list helpers
+Private Function SelCount(ByVal nm As String) As Long
+    Dim lb As Object, r As Long
+    Set lb = Ctl(nm)
+    For r = 0 To lb.ListCount - 1
+        If lb.Selected(r) Then SelCount = SelCount + 1
+    Next
+End Function
+
+' Feature indices (hidden last column) of the selected or all rows
+Private Function ListIdx(ByVal nm As String, ByVal selectedOnly As Boolean) As Variant
+    Dim lb As Object, r As Long, c As Collection, nc As Long
+    Set lb = Ctl(nm)
+    nc = lb.ColumnCount
+    Set c = New Collection
+    For r = 0 To lb.ListCount - 1
+        If Not selectedOnly Or lb.Selected(r) Then c.Add CLng(lb.List(r, nc - 1))
+    Next
+    ListIdx = ColToArr(c)
+End Function
+
+Private Sub FillList(ByVal nm As String, ByVal disp As Variant, ByVal rows As Collection)
+    Dim lb As Object, a() As Variant, i As Long, j As Long, nc As Long, ob As Boolean, r As Variant, row As Variant
+    Set lb = Ctl(nm)
+    nc = lb.ColumnCount
+    ob = mBlock
+    mBlock = True
+    lb.Clear
+    If rows.Count > 0 Then
+        ReDim a(0 To rows.Count - 1, 0 To nc - 1)
+        i = 0
+        For Each r In rows
+            row = disp(r)
+            For j = 0 To nc - 2
+                a(i, j) = row(j)
+            Next
+            a(i, nc - 1) = r
+            i = i + 1
+        Next
+        lb.List = a
+    End If
+    mBlock = ob
+End Sub
+
+Private Function SortRows(ByVal rows As Collection, ByVal raw As Variant, ByVal col As Long, _
+                          ByVal desc As Boolean) As Collection
+    Dim keys() As Variant, idx() As Long, i As Long, n As Long, v As Variant, arr() As Long, out As Collection
+    n = rows.Count
+    Set out = New Collection
+    If n = 0 Or col < 0 Then Set SortRows = rows: Exit Function
+    ReDim keys(0 To n - 1)
+    ReDim arr(0 To n - 1)
+    i = 0
+    For Each v In rows
+        arr(i) = v
+        If IsArray(raw(v)(col)) Then keys(i) = raw(v)(col) Else keys(i) = Array(raw(v)(col))
+        i = i + 1
+    Next
+    idx = SortIndex(keys)
+    For i = 0 To n - 1
+        If desc Then out.Add arr(idx(n - 1 - i)) Else out.Add arr(idx(i))
+    Next
+    Set SortRows = out
+End Function
+
+Private Sub SetHeaders(ByVal prefix As String, ByVal caps As Variant, ByVal col As Long, ByVal desc As Boolean)
+    Dim i As Long, s As String
+    For i = 0 To UBound(caps)
+        s = " " & caps(i)
+        If i = col Then s = s & " " & IIf(desc, ChrW(9660), ChrW(9650))
+        Ctl(prefix & i).Caption = s
+    Next
+End Sub
+
+Private Function SpCaps() As Variant
+    SpCaps = Array("Speed", "Route", "Type", "From", "To", "Miles", "Direction")
+End Function
+
+Private Function VoCaps() As Variant
+    VoCaps = Array("Route", "From MP", "To MP", "Miles", "ADT", "AAWDT", "Truck %", "K %", "Begins at", "Ends at")
+End Function
+
+' =============================================================================== speed table
+Private Sub PopulateSpeed()
+    Dim n As Long, i As Long, a As Object, sp As Double, mi As Double, miles As Double, d As Variant
+    Dim disp() As Variant, raw() As Variant, cnt As Object, k As Variant, lo As Double, hi As Double
+    Dim best As Double, bestN As Long
+    n = ArrLen(mFeats)
+    Set cnt = NewDict()
+    If n > 0 Then
+        ReDim disp(0 To n - 1)
+        ReDim raw(0 To n - 1)
+        For i = 0 To n - 1
+            Set a = Attrs(mFeats(i))
+            sp = JNum(a, "CAR_SPEED_LIMIT")
+            cnt(sp) = cnt(sp) + 1
+            mi = FeatureMiles(mFeats(i))
+            miles = miles + mi
+            d = Array(CStr(sp), JStr(a, "ROUTE_COMMON_NAME"), JStr(a, "RTE_TYPE_NM"), JStr(a, "START_LABEL"), _
+                      JStr(a, "END_LABEL"), CStr(RoundTo(mi, 2)), JStr(a, "LOC_COMP_DIRECTIONALITY_NAME"))
+            disp(i) = d
+            raw(i) = Array(sp, LCase$(d(1)), LCase$(d(2)), LCase$(d(3)), LCase$(d(4)), RoundTo(mi, 2), LCase$(d(6)))
+        Next
+        mSpDisp = disp
+        mSpRaw = raw
+    Else
+        mSpDisp = Array()
+        mSpRaw = Array()
+    End If
+    If n > 0 Then
+        SetVal "sp_zones", N0(n)
+        SetVal "sp_miles", N1(miles)
+        lo = 1E+30: hi = -1
+        For Each k In cnt.Keys
+            If k > 0 Then
+                If k < lo Then lo = k
+                If k > hi Then hi = k
+            End If
+            If cnt(k) > bestN Then bestN = cnt(k): best = k
+        Next
+        If hi >= 0 Then SetVal "sp_range", lo & ChrW(8211) & hi Else SetVal "sp_range", Dash()
+        SetVal "sp_common", best & " mph"
+    Else
+        SetVal "sp_zones", Dash(): SetVal "sp_miles", Dash(): SetVal "sp_range", Dash(): SetVal "sp_common", Dash()
+    End If
+    RenderSpeed
+End Sub
+
+Private Sub RenderSpeed()
+    Dim rows As Collection, i As Long, j As Long, f As String, hit As Boolean, n As Long
+    n = ArrLen(mSpDisp)
+    f = LCase$(Trim$(Ctl("spfilter").Text))
+    Set rows = New Collection
+    For i = 0 To n - 1
+        hit = Len(f) = 0
+        If Not hit Then
+            For j = 0 To 6
+                If InStr(1, LCase$(mSpDisp(i)(j)), f) > 0 Then hit = True: Exit For
+            Next
+        End If
+        If hit Then rows.Add i
+    Next
+    Set rows = SortRows(rows, mSpRaw, mSpSortCol, mSpSortDesc)
+    FillList "splist", mSpDisp, rows
+    Ctl("spwrap").Visible = n > 0
+    Ctl("splist").Visible = n > 0
+    SpSwatches rows
+    Ctl("spempty").Visible = n = 0
+    SetHeaders "sph", SpCaps(), mSpSortCol, mSpSortDesc
+    Enable "plotall", Not mBusy And rows.Count > 0
+    SpSelChanged
+End Sub
+
+Private Sub SortSpeed(ByVal col As Long)
+    If mSpSortCol = col Then mSpSortDesc = Not mSpSortDesc Else mSpSortCol = col: mSpSortDesc = False
+    RenderSpeed
+End Sub
+
+Private Sub SpSelChanged()
+    Dim n As Long
+    n = SelCount("splist")
+    Enable "plotsel", n > 0 And Not mBusy
+    SetCap "plotsel", IIf(n > 0, "Plot selected (" & n & ")", "Plot selected")
+    ListEnsureVisible "splist", "spwrap"
+End Sub
+
+' Row height (and top padding) of a list box, measured once by letting IntegralHeight snap its height.
+Private Function ListRowH(ByVal lb As Object, ByRef pad As Single) As Single
+    Static rh As Single, pd As Single
+    Dim h1 As Single, h2 As Single, oh As Single
+    If rh = 0 Then
+        oh = lb.Height
+        On Error Resume Next
+        lb.IntegralHeight = True
+        lb.Height = 400: h1 = lb.Height
+        lb.Height = h1 - 0.75: h2 = lb.Height
+        lb.IntegralHeight = False
+        lb.Height = oh
+        On Error GoTo 0
+        rh = h1 - h2
+        If rh < 6 Or rh > 40 Then
+            rh = 12: pd = 1
+        Else
+            pd = (h1 - rh * Int(h1 / rh + 0.001)) / 2
+        End If
+    End If
+    pad = pd
+    ListRowH = rh
+End Function
+
+' Speed-coloured pill beside every row.
+Private Sub SpSwatches(ByVal rows As Collection)
+    Dim cols As Collection, r As Variant
+    Set cols = New Collection
+    For Each r In rows
+        cols.Add SpeedRgb(CDbl(mSpRaw(r)(0)))
+    Next
+    ListSwatches "splist", "spwrap", "spsw", cols
+End Sub
+
+' Coloured pill beside every list row (the list is sized to show all rows; its frame scrolls).
+Private Sub ListSwatches(ByVal lbName As String, ByVal wrName As String, ByVal pre As String, ByVal cols As Collection)
+    Dim lb As Object, wr As Object, rh As Single, pd As Single, i As Long, v As Variant, c As Object, nm As String
+    Set lb = Ctl(lbName): Set wr = Ctl(wrName)
+    rh = ListRowH(lb, pd)
+    lb.Top = 0
+    lb.Height = DMax(wr.InsideHeight, cols.Count * rh + pd * 2 + 2)
+    wr.ScrollHeight = lb.Height
+    wr.ScrollTop = 0
+    For Each v In cols
+        nm = pre & i
+        If HasCtl(nm) Then
+            Set c = Ctl(nm)
+        Else
+            Set c = AddCtl(wr, "Forms.Label.1", nm, 4, 0, 10, 7, "swatch")
+            c.Caption = ""
+        End If
+        mFix(nm) = v
+        c.Top = pd + rh * i + (rh - c.Height) / 2
+        Paint c
+        c.Visible = True
+        i = i + 1
+    Next
+    Do While HasCtl(pre & i)
+        Ctl(pre & i).Visible = False
+        i = i + 1
+    Loop
+End Sub
+
+Private Sub ListEnsureVisible(ByVal lbName As String, ByVal wrName As String)
+    Dim lb As Object, wr As Object, rh As Single, pd As Single, y As Single
+    Set lb = Ctl(lbName)
+    If lb.ListIndex < 0 Then Exit Sub
+    Set wr = Ctl(wrName)
+    rh = ListRowH(lb, pd)
+    y = pd + lb.ListIndex * rh
+    If y < wr.ScrollTop Then
+        wr.ScrollTop = y
+    ElseIf y + rh > wr.ScrollTop + wr.InsideHeight Then
+        wr.ScrollTop = y + rh - wr.InsideHeight
+    End If
+End Sub
+
+' =============================================================================== functional class table
+Private Sub PopulateFc()
+    Dim n As Long, i As Long, cid As Long, st As Object, v As Variant, total As Double, cids() As Long
+    Dim k As Variant, m As Long, j As Long, tmp As Long, rows() As Variant, lb As Object, share As Double
+    Dim blocks As Long, topCid As Long, topMi As Double, ob As Boolean, segN As Long
+    n = ArrLen(mFcFeats)
+    Set st = NewDict()
+    If n > 0 Then ReDim mFcCid(0 To n - 1)
+    For i = 0 To n - 1
+        cid = FcClassId(Attrs(mFcFeats(i)))
+        mFcCid(i) = cid
+        If st.Exists(cid) Then v = st(cid) Else v = Array(0&, 0#)
+        v(0) = v(0) + 1
+        v(1) = v(1) + FeatureMiles(mFcFeats(i))
+        st(cid) = v
+    Next
+    For Each k In st.Keys
+        total = total + st(k)(1)
+    Next
+    If total = 0 Then total = 1
+    If st.Count > 0 Then
+        ReDim cids(0 To st.Count - 1)
+        For Each k In st.Keys
+            cids(m) = k: m = m + 1
+        Next
+    Else
+        For Each k In FcIds()
+            If k < 10 Then
+                ReDim Preserve cids(0 To m)
+                cids(m) = k: m = m + 1
+            End If
+        Next
+    End If
+    For i = 0 To m - 2
+        For j = 0 To m - 2 - i
+            If cids(j) > cids(j + 1) Then tmp = cids(j): cids(j) = cids(j + 1): cids(j + 1) = tmp
+        Next
+    Next
+    ReDim rows(0 To m - 1)
+    For i = 0 To m - 1
+        cid = cids(i)
+        If st.Exists(cid) Then
+            v = st(cid)
+            share = v(1) / total
+            blocks = CLng(Round(share * 10))
+            rows(i) = Array(ChrW(9632) & " " & FcName(cid), N0(v(0)), N1(v(1)), _
+                            String(blocks, ChrW(9632)) & String(10 - blocks, ChrW(9633)) & "  " & Format$(share * 100, "0.0") & " %")
+            If v(1) > topMi Then topMi = v(1): topCid = cid
+            segN = segN + v(0)
+        Else
+            rows(i) = Array(ChrW(9632) & " " & FcName(cid), Dash(), Dash(), "")
+        End If
+    Next
+    mFcRows = cids
+    Set lb = Ctl("fclist")
+    ob = mBlock
+    mBlock = True
+    lb.Clear
+    For i = 0 To m - 1
+        lb.AddItem rows(i)(0)
+        lb.List(i, 1) = rows(i)(1)
+        lb.List(i, 2) = rows(i)(2)
+        lb.List(i, 3) = rows(i)(3)
+        lb.List(i, 4) = cids(i)
+        lb.Selected(i) = Not mFcUnchecked.Exists(cids(i))
+    Next
+    mBlock = ob
+    If st.Count > 0 Then
+        SetVal "fc_segs", N0(n)
+        SetVal "fc_miles", N1(total)
+        SetVal "fc_classes", CStr(st.Count)
+        SetVal "fc_top", Replace(FcName(topCid), "Other ", ""), FcRgb(topCid)
+    Else
+        SetVal "fc_segs", Dash(): SetVal "fc_miles", Dash(): SetVal "fc_classes", Dash(): SetVal "fc_top", Dash()
+    End If
+    FcUpdatePlotBtn
+End Sub
+
+Private Sub RenderFc()
+    PopulateFc
+End Sub
+
+Private Sub FcListChanged()
+    Dim lb As Object, r As Long, cid As Long
+    Set lb = Ctl("fclist")
+    For r = 0 To lb.ListCount - 1
+        cid = CLng(lb.List(r, 4))
+        If lb.Selected(r) Then
+            If mFcUnchecked.Exists(cid) Then mFcUnchecked.Remove cid
+        Else
+            mFcUnchecked(cid) = True
+        End If
+    Next
+    FcUpdatePlotBtn
+End Sub
+
+Private Function FcCheckedIdx() As Variant
+    Dim c As Collection, i As Long
+    Set c = New Collection
+    For i = 0 To ArrLen(mFcFeats) - 1
+        If Not mFcUnchecked.Exists(mFcCid(i)) Then c.Add i
+    Next
+    FcCheckedIdx = ColToArr(c)
+End Function
+
+Private Sub FcUpdatePlotBtn()
+    Dim n As Long
+    n = ArrLen(FcCheckedIdx())
+    If ArrLen(mFcFeats) > 0 Then
+        SetCap "fcplot", "Plot checked classes (" & N0(n) & ")"
+    Else
+        SetCap "fcplot", "Plot checked classes"
+    End If
+    Enable "fcplot", n > 0 And Not mBusy
+End Sub
+
+' =============================================================================== traffic volume table
+Private Function NumOr(ByVal a As Object, ByVal k As String, ByVal fmt As String, ByRef raw As Double) As String
+    If JHas(a, k) Then
+        raw = CDbl(Format$(JNum(a, k), fmt))
+        NumOr = Format$(raw, fmt)
+    Else
+        raw = -1
+        NumOr = Dash()
+    End If
+End Function
+
+Private Sub PopulateVol()
+    Dim n As Long, i As Long, a As Object, adt As Double, ci As Long, mi As Double, miles As Double, vmt As Double
+    Dim peak As Double, route As String, fm As Double, tm As Double, disp() As Variant, raw() As Variant
+    Dim sFm As String, sTm As String, aw As Double, tr As Double, has As Boolean, kf As Double, sK As String, sT As String
+    Dim counts(-1 To 6) As Long, avg As Double
+    n = ArrLen(mVolFeats)
+    If n > 0 Then
+        ReDim mVolCi(0 To n - 1)
+        ReDim disp(0 To n - 1)
+        ReDim raw(0 To n - 1)
+    End If
+    For i = 0 To n - 1
+        Set a = Attrs(mVolFeats(i))
+        adt = JNum(a, "ADT")
+        ci = VolClass(adt)
+        mVolCi(i) = ci
+        counts(ci) = counts(ci) + 1
+        mi = VolMiles(mVolFeats(i))
+        miles = miles + mi
+        vmt = vmt + adt * mi
+        If adt > peak Then peak = adt
+        route = VolRoute(a)
+        sFm = NumOr(a, "ROUTE_FROM_MEASURE", "0.000", fm)
+        sTm = NumOr(a, "ROUTE_TO_MEASURE", "0.000", tm)
+        aw = JNum(a, "AAWDT")
+        tr = VolTruckPct(a, has)
+        If has Then sT = Format$(tr, "0.0") Else sT = Dash(): tr = -1
+        If JHas(a, "K_FACTOR") Then
+            kf = CDbl(Format$(JNum(a, "K_FACTOR") * 100, "0.0")): sK = Format$(kf, "0.0")
+        Else
+            kf = -1: sK = Dash()
+        End If
+        disp(i) = Array(route, sFm, sTm, Format$(mi, "0.00"), N0(adt), IIf(aw > 0, N0(aw), Dash()), sT, sK, _
+                        JStr(a, "START_LABEL"), JStr(a, "END_LABEL"))
+        raw(i) = Array(Array(route, IIf(fm < 0, 0#, fm)), fm, tm, RoundTo(mi, 2), adt, aw, tr, kf, _
+                       LCase$(JStr(a, "START_LABEL")), LCase$(JStr(a, "END_LABEL")))
+    Next
+    If n > 0 Then
+        mVoDisp = disp
+        mVoRaw = raw
+    Else
+        mVoDisp = Array()
+        mVoRaw = Array()
+    End If
+    If n > 0 Then
+        SetVal "vo_segs", N0(n)
+        SetVal "vo_miles", N1(miles)
+    Else
+        SetVal "vo_segs", Dash(): SetVal "vo_miles", Dash()
+    End If
+    If peak > 0 Then SetVal "vo_peak", N0(peak), VolRgb(VolClass(peak)) Else SetVal "vo_peak", Dash()
+    If miles > 0 Then avg = Round(vmt / miles / 10) * 10
+    If avg > 0 Then SetVal "vo_avg", N0(avg) Else SetVal "vo_avg", Dash()
+    If vmt > 0 Then SetVal "vo_vmt", N0(vmt) Else SetVal "vo_vmt", Dash()
+    For i = 0 To 7
+        If i = 7 Then ci = -1 Else ci = i
+        Ctl("vc" & i & "_bg").ControlTipText = "ADT " & VolLabel(ci) & Dot() & counts(ci) & " segments"
+        Ctl("vc" & i & "_tx").ControlTipText = Ctl("vc" & i & "_bg").ControlTipText
+    Next
+    ApplyVolFilter
+End Sub
+
+Private Sub RenderVol()
+    ApplyVolFilter
+End Sub
+
+Private Sub ApplyVolFilter()
+    Dim rows As Collection, i As Long, f As String, hit As Boolean, n As Long, ci As Long, chip As String
+    n = ArrLen(mVoDisp)
+    f = LCase$(Trim$(Ctl("volfilter").Text))
+    Set rows = New Collection
+    For i = 0 To n - 1
+        ci = mVolCi(i)
+        If ci < 0 Then chip = "vc7" Else chip = "vc" & ci
+        hit = IsOn(chip)
+        If hit And Len(f) > 0 Then
+            hit = InStr(1, LCase$(mVoDisp(i)(0)), f) > 0 Or InStr(1, LCase$(mVoDisp(i)(8)), f) > 0 Or _
+                  InStr(1, LCase$(mVoDisp(i)(9)), f) > 0
+        End If
+        If hit Then rows.Add i
+    Next
+    Set rows = SortRows(rows, mVoRaw, mVoSortCol, mVoSortDesc)
+    FillList "volist", mVoDisp, rows
+    Ctl("vowrap").Visible = n > 0
+    Ctl("volist").Visible = n > 0
+    Dim cols As Collection, r As Variant
+    Set cols = New Collection
+    For Each r In rows
+        cols.Add VolRgb(mVolCi(r))
+    Next
+    ListSwatches "volist", "vowrap", "vosw", cols
+    Ctl("voempty").Visible = n = 0
+    SetHeaders "voh", VoCaps(), mVoSortCol, mVoSortDesc
+    If n > 0 Then
+        SetVal "volcount", "Showing " & N0(rows.Count) & " of " & N0(n) & " segments" & Dot() & "sorted by route & milepost"
+        SetCap "volplot", "Plot shown (" & N0(rows.Count) & ")"
+    Else
+        SetVal "volcount", ""
+        SetCap "volplot", "Plot shown"
+    End If
+    Enable "volplot", rows.Count > 0 And Not mBusy
+    VoSelChanged
+End Sub
+
+Private Sub SortVol(ByVal col As Long)
+    If mVoSortCol = col Then mVoSortDesc = Not mVoSortDesc Else mVoSortCol = col: mVoSortDesc = False
+    ApplyVolFilter
+End Sub
+
+Private Sub VoSelChanged()
+    Dim n As Long
+    n = SelCount("volist")
+    Enable "volplotsel", n > 0 And Not mBusy
+    SetCap "volplotsel", IIf(n > 0, "Plot selected (" & n & ")", "Plot selected")
+    ListEnsureVisible "volist", "vowrap"
+End Sub
+
+' =============================================================================== tabs
+Private Sub ShowTab(ByVal i As Long)
+    Dim k As Long, t As Object
+    mTab = i
+    For k = 0 To 3
+        Paint Ctl("tab" & k)
+        Ctl("page" & k).Visible = (k = i)
+    Next
+    Set t = Ctl("tab" & i)
+    Ctl("tabu").Left = t.Left
+    Ctl("tabu").Width = t.Width
+    If i = 3 Then MpTabShown
+End Sub
+
+
+' =============================================================================== initial states
+Private Sub InitStates()
+    AfterToggle "fcwbc"
+    AfterToggle "fclabels"
+    AfterToggle "volwbv"
+    AfterToggle "vollabels"
+    Enable "undo", False
+End Sub
+
+' =============================================================================== plot options
+Private Function SpeedOpts() As Object
+    Dim o As Object
+    Set o = NewDict()
+    o("sign_width") = GetNum("signw")
+    o("color_by_speed") = (Ctl("colormode").ListIndex = 1)
+    o("line_weight") = CLng(GetNum("linew"))
+    o("level_prefix") = Ctl("prefix").Text
+    o("start_signs") = IsOn("tstart")
+    o("end_signs") = IsOn("tend")
+    o("draw_lines") = IsOn("tlines")
+    o("skip_end_at_start") = IsOn("tskip")
+    o("stagger") = IsOn("tstagger")
+    o("labels") = IsOn("tlabels")
+    Set SpeedOpts = o
+End Function
+
+Private Function FcOpts() As Object
+    Dim o As Object
+    Set o = NewDict()
+    o("level_prefix") = Ctl("fcprefix").Text
+    o("weight_by_class") = IsOn("fcwbc")
+    o("weight_offset") = 0
+    o("line_weight") = CLng(GetNum("fclinew"))
+    o("dash_ramps") = IsOn("fcdash")
+    o("legend") = IsOn("fclegend")
+    o("labels") = IsOn("fclabels")
+    o("text_size") = GetNum("fctext")
+    Set FcOpts = o
+End Function
+
+Private Function VolOpts() As Object
+    Dim o As Object
+    Set o = NewDict()
+    o("level_prefix") = Ctl("volprefix").Text
+    o("weight_by_volume") = IsOn("volwbv")
+    o("weight_offset") = 0
+    o("line_weight") = CLng(GetNum("vollinew"))
+    o("legend") = IsOn("vollegend")
+    o("labels") = IsOn("vollabels")
+    o("table") = IsOn("voltable")
+    o("text_size") = GetNum("voltext")
+    o("year") = mVolYear
+    Set VolOpts = o
+End Function
+
+' =============================================================================== plotting
+Private Function Pick(ByVal src As Variant, ByVal idx As Variant, ByVal sortIdx As Boolean) As Variant
+    Dim n As Long, i As Long, j As Long, t As Variant, out() As Variant
+    n = ArrLen(idx)
+    If n = 0 Then Pick = Array(): Exit Function
+    If sortIdx Then
+        For i = 0 To n - 2
+            For j = 0 To n - 2 - i
+                If idx(j) > idx(j + 1) Then t = idx(j): idx(j) = idx(j + 1): idx(j + 1) = t
+            Next
+        Next
+    End If
+    ReDim out(0 To n - 1)
+    For i = 0 To n - 1
+        Set out(i) = src(idx(i))
+    Next
+    Pick = out
+End Function
+
+Private Sub RunPlot(ByVal what As String, ByVal feats As Variant, ByVal kind As String)
+    Dim n As Long, zoomed As Boolean, tags As String, num As Long, desc As String
+    RefreshGcs
+    If Not mPillOk Then SetStatus "Assign a GCS to the active model before plotting.", "err": Exit Sub
+    If ArrLen(feats) = 0 Then SetStatus "Nothing to plot.", "warn": Exit Sub
+    SetBusy True, True
+    gCancel = False
+    SetStatus "Plotting " & what & Ell(), ""
+    mPlotWhat = what
+    SetProgress 0, ArrLen(feats)
+    On Error GoTo EH
+    DgnBegin
+    Set gCreated = New Collection
+    Select Case kind
+        Case "speed": n = PlotSpeed(feats, SpeedOpts())
+        Case "fc": n = PlotFc(feats, FcOpts())
+        Case Else: n = PlotVolume(feats, VolOpts())
+    End Select
+    DgnEnd
+    mPlotWhat = ""
+    Set mLast = gCreated
+    Enable "undo", mLast.Count > 0
+    On Error Resume Next
+    zoomed = ZoomToIds(gCreated)
+    On Error GoTo 0
+    tags = Dot() & gTagged & " tagged with " & ITEM_LIBRARY & " Item Types"
+    If gTagErrors.Count > 0 Then tags = Dot() & "Item Type warning: " & gTagErrors(1)
+    SetBusy False
+    SetStatus ChrW(10003) & "  Plotted " & n & " " & what & " (" & gCreated.Count & " elements)" & tags & _
+              IIf(zoomed, Dot() & "view zoomed to result", "") & ".", IIf(gTagErrors.Count > 0, "warn", "ok")
+    FcUpdatePlotBtn
+    Exit Sub
+EH:
+    num = Err.Number: desc = Err.Description
+    mPlotWhat = ""
+    On Error Resume Next
+    DgnEnd
+    If Not gCreated Is Nothing Then
+        If gCreated.Count > 0 Then Set mLast = gCreated: Enable "undo", True
+    End If
+    On Error GoTo 0
+    SetBusy False
+    If num = vbObjectError + 700 Then
+        SetStatus ChrW(9888) & "  " & desc, "warn"
+    Else
+        SetStatus ChrW(9888) & "  Plot failed: " & desc, "err"
+    End If
+    FcUpdatePlotBtn
+End Sub
+
+Private Sub PlotSpeedRows(ByVal selectedOnly As Boolean)
+    RunPlot "zones", Pick(mFeats, ListIdx("splist", selectedOnly), selectedOnly), "speed"
+End Sub
+
+Private Sub PlotFcChecked()
+    RunPlot "segments", Pick(mFcFeats, FcCheckedIdx(), False), "fc"
+End Sub
+
+Private Sub PlotVolRows(ByVal selectedOnly As Boolean)
+    RunPlot "volume segments", Pick(mVolFeats, ListIdx("volist", selectedOnly), selectedOnly), "vol"
+End Sub
+
+Private Sub RemoveLast()
+    Dim n As Long
+    If mLast Is Nothing Then Exit Sub
+    If mLast.Count = 0 Then Exit Sub
+    n = DeleteIds(mLast)
+    Set mLast = New Collection
+    Enable "undo", False
+    SetStatus "Removed " & n & " elements from the last plot.", "ok"
+End Sub
+
+' =============================================================================== mileposts
+Private Sub MpSetBusy(ByVal b As Boolean)
+    mMpBusy = b
+    Enable "mpcounty", Not b
+    Enable "mproad", Not b
+    Enable "mpvariant", Not b
+    Enable "mpgen", Not b And Not mMpRoute Is Nothing
+    Enable "mpcancel", b
+    If b Then
+        gCancel = False
+        SetProgress 0, 0
+    Else
+        HideProgress
+    End If
+    DoEvents
+End Sub
+
+Private Sub MpFail(ByVal num As Long, ByVal msg As String)
+    Dim lines As Variant, last As String, i As Long
+    MpSetBusy False
+    SetReport msg
+    lines = Split(Trim$(Replace(msg, vbCr, "")), vbLf)
+    For i = UBound(lines) To 0 Step -1
+        If Len(Trim$(lines(i))) > 0 Then last = Trim$(lines(i)): Exit For
+    Next
+    If Len(last) = 0 Then last = "stopped"
+    SetStatus ChrW(9888) & "  Mileposts: " & last, IIf(num = vbObjectError + 700, "warn", "err")
+End Sub
+
+Private Sub SetReport(ByVal s As String)
+    Dim ob As Boolean
+    ob = mBlock
+    mBlock = True
+    Ctl("mpreport").Text = Replace(Replace(s, vbCrLf, vbLf), vbLf, vbCrLf)
+    mBlock = ob
+    UpdatePh "mpreport"
+End Sub
+
+Private Sub SetText(ByVal nm As String, ByVal s As String)
+    Dim ob As Boolean
+    ob = mBlock
+    mBlock = True
+    Ctl(nm).Text = s
+    mBlock = ob
+    UpdatePh nm
+End Sub
+
+Private Sub MpTabShown()
+    Dim c As Object, i As Long, n As Long
+    If mMpLoaded Then MpSyncCounty: Exit Sub
+    mMpLoaded = True
+    SetPh "mpcounty", "Loading counties" & Ell()
+    MpSetBusy True
+    On Error GoTo EH
+    mMpCounties = MpCounties()
+    MpSetBusy False
+    n = ArrLen(mMpCounties)
+    Set c = Ctl("mpcounty")
+    mBlock = True
+    c.Clear
+    For i = 0 To n - 1
+        c.AddItem JStr(mMpCounties(i), "NAMELSAD")
+    Next
+    c.ListIndex = -1
+    c.Text = ""
+    mBlock = False
+    mMpCountyIdx = -1
+    SetPh "mpcounty", "Choose a county" & Ell() & "  (" & n & ")"
+    SetStatus "Loaded " & n & " counties from the VDOT LRS service.", ""
+    mMpSynced = ""
+    MpSyncCounty
+    Exit Sub
+EH:
+    mBlock = False
+    mMpLoaded = False
+    SetPh "mpcounty", "Counties unavailable " & ChrW(8211) & " reopen this tab to retry"
+    MpFail Err.Number, Err.Description
+End Sub
+
+Private Sub MpFollowSearch()
+    If mMpLoaded And mTab = 3 Then MpSyncCounty
+End Sub
+
+Private Function NamesKey(ByVal names As Variant) As String
+    Dim i As Long
+    For i = 0 To ArrLen(names) - 1
+        NamesKey = NamesKey & "|" & UCase$(Trim$(CStr(names(i))))
+    Next
+End Function
+
+Private Sub MpSyncCounty()
+    Dim nm As String, names As Variant, key As String, c As Object, i As Long, hit As Long
+    If ArrLen(mMpCounties) = 0 Then Exit Sub
+    nm = CurrentCounty()
+    RouteChoice names
+    key = nm & NamesKey(names)
+    If Len(nm) = 0 Or key = mMpSynced Then Exit Sub
+    Set c = Ctl("mpcounty")
+    hit = -1
+    For i = 0 To c.ListCount - 1
+        If StrComp(c.List(i), nm, vbTextCompare) = 0 Then hit = i: Exit For
+    Next
+    If hit < 0 Then
+        For i = 0 To c.ListCount - 1
+            If StrComp(Left$(c.List(i), Len(nm)), nm, vbTextCompare) = 0 Then hit = i: Exit For
+        Next
+    End If
+    If hit < 0 Then Exit Sub
+    mMpSynced = key
+    mMpSyncedIndex = hit
+    If hit <> c.ListIndex Or hit <> mMpCountyIdx Then
+        mBlock = True
+        c.ListIndex = hit
+        mBlock = False
+        UpdatePh "mpcounty"
+        MpCountyChanged
+    ElseIf mMpN > 0 And Not mMpBusy Then
+        MpPickSearchRoute
+    End If
+End Sub
+
+Private Function MpCountyRow() As Object
+    Dim i As Long
+    i = Ctl("mpcounty").ListIndex
+    If i < 0 Or i >= ArrLen(mMpCounties) Then Err.Raise vbObjectError + 900, "Mileposts", "Select a county."
+    Set MpCountyRow = mMpCounties(i)
+End Function
+
+Private Sub MpClearRoute(ByVal keepRoads As Boolean)
+    Set mMpRoute = Nothing
+    Set mMpPlan = Nothing
+    SetText "mpbegin", ""
+    SetText "mpend", ""
+    mBlock = True
+    If Not keepRoads Then
+        Ctl("mproad").Clear
+        mMpN = 0
+    End If
+    Ctl("mpvariant").Clear
+    mBlock = False
+    mMpVariants = Array()
+    Enable "mpgen", False
+End Sub
+
+Private Sub MpCountyChanged()
+    Dim county As Object, routes As Collection, c As Object, i As Long
+    If Ctl("mpcounty").ListIndex < 0 Then Exit Sub
+    mMpCountyIdx = Ctl("mpcounty").ListIndex
+    MpClearRoute False
+    On Error GoTo EH
+    Set county = MpCountyRow()
+    SetVal "mpdetails", "Loading LRS routes in " & JStr(county, "NAMELSAD") & Ell()
+    MpSetBusy True
+    Set routes = MpRoutesInCounty(county)
+    MpSetBusy False
+    MpRoadGroups routes, mMpLabels, mMpMembers, mMpKeys
+    If LBound(mMpLabels) < 0 Then mMpN = 0 Else mMpN = UBound(mMpLabels) - LBound(mMpLabels) + 1
+    Set c = Ctl("mproad")
+    mBlock = True
+    c.Clear
+    For i = 0 To mMpN - 1
+        c.AddItem mMpLabels(i)
+    Next
+    c.ListIndex = -1
+    mBlock = False
+    SetVal "mpdetails", routes.Count & " LRS routes cross " & JStr(county, "NAMELSAD") & " " & ChrW(8211) & " choose a road."
+    SetStatus "Loaded " & routes.Count & " LRS routes in " & JStr(county, "NAMELSAD") & ".", ""
+    MpPickSearchRoute
+    Exit Sub
+EH:
+    mBlock = False
+    MpFail Err.Number, Err.Description
+End Sub
+
+' Select the LRS road + direction matching step 1's route (prime direction, mainline first)
+Private Sub MpPickSearchRoute()
+    Dim names As Variant, want As Object, i As Long, gi As Long, vi As Long, vs As Variant, a As Object
+    Dim rank As Long, best As Long, bg As Long, bv As Long, k As Variant, lst As String
+    RouteChoice names
+    If ArrLen(names) = 0 Then Exit Sub
+    If Ctl("mpcounty").ListIndex <> mMpSyncedIndex Then Exit Sub
+    Set want = NewDict()
+    For i = 0 To ArrLen(names) - 1
+        want(UCase$(Trim$(CStr(names(i))))) = True
+    Next
+    best = 99
+    For gi = 0 To mMpN - 1
+        vs = mMpMembers(gi)
+        For vi = 0 To ArrLen(vs) - 1
+            Set a = vs(vi)
+            If want.Exists(UCase$(Trim$(JStr(a, "RTE_COMMON_NM")))) Then
+                rank = IIf(MpIsNonPrime(a), 2, 0) + IIf(InStr(1, LCase$(mMpKeys(gi)(1)), "ramp") > 0, 1, 0)
+                If rank < best Then best = rank: bg = gi: bv = vi
+            End If
+        Next
+    Next
+    If best = 99 Then
+        Dim srt() As Variant, idx() As Long, ks As Variant
+        ks = want.Keys
+        ReDim srt(0 To want.Count - 1)
+        For i = 0 To want.Count - 1
+            srt(i) = Array(ks(i))
+        Next
+        idx = SortIndex(srt)
+        For i = 0 To UBound(idx)
+            lst = lst & IIf(i > 0, "/", "") & ks(idx(i))
+        Next
+        SetVal "mpdetails", "Route " & lst & " from step 1 has no LRS route in this county " & ChrW(8211) & " choose a road."
+        Exit Sub
+    End If
+    If Not mMpRoute Is Nothing Then
+        If mMpRoute Is mMpMembers(bg)(bv) Then Exit Sub
+    End If
+    If Ctl("mproad").ListIndex <> bg Then
+        mBlock = True
+        Ctl("mproad").ListIndex = bg
+        mBlock = False
+        MpRoadChanged
+    End If
+    If Ctl("mpvariant").ListIndex <> bv Then
+        mBlock = True
+        Ctl("mpvariant").ListIndex = bv
+        mBlock = False
+        MpVariantChanged
+    End If
+End Sub
+
+Private Sub MpRoadChanged()
+    Dim idx As Long, c As Object, i As Long
+    idx = Ctl("mproad").ListIndex
+    If idx < 0 Or idx >= mMpN Then Exit Sub
+    MpClearRoute True
+    mMpVariants = mMpMembers(idx)
+    Set c = Ctl("mpvariant")
+    mBlock = True
+    For i = 0 To ArrLen(mMpVariants) - 1
+        c.AddItem MpVariantLabel(mMpVariants(i))
+    Next
+    c.ListIndex = -1
+    mBlock = False
+    SetVal "mpdetails", "Choose a direction / exact LRS route. Routes sharing a number are not merged."
+    If ArrLen(mMpVariants) = 1 Then
+        mBlock = True
+        c.ListIndex = 0
+        mBlock = False
+        MpVariantChanged
+    End If
+End Sub
+
+Private Sub MpVariantChanged()
+    Dim idx As Long, plan As Object
+    idx = Ctl("mpvariant").ListIndex
+    If idx < 0 Or idx >= ArrLen(mMpVariants) Then Exit Sub
+    Set mMpRoute = mMpVariants(idx)
+    Set mMpPlan = Nothing
+    SetText "mpbegin", ""
+    SetText "mpend", ""
+    On Error GoTo EH
+    SetVal "mpdetails", "Reading calibrated measures for " & JStr(mMpRoute, "RTE_NM") & Ell()
+    MpSetBusy True
+    Set plan = MpPrepare(MpCountyRow(), mMpRoute, False, 0, False, 0)
+    MpSetBusy False
+    MpOnPreview plan
+    Exit Sub
+EH:
+    MpFail Err.Number, Err.Description
+End Sub
+
+Private Sub MpOnPreview(ByVal plan As Object)
+    Dim spans As String, iv As Variant
+    Set mMpPlan = plan
+    SetText "mpbegin", MpFmt(plan("begin"))
+    SetText "mpend", MpFmt(plan("end"))
+    For Each iv In plan("intervals")
+        spans = spans & IIf(Len(spans) > 0, ", ", "") & MpFmt(iv(0)) & ChrW(8211) & MpFmt(iv(1))
+    Next
+    SetVal "mpdetails", MpVariantLabel(plan("route")) & vbLf & "Miles inside the county: " & spans & Dot() & _
+           plan("events").Count & " half-mile markers.  Gaps stay disconnected."
+    SetStatus "Route ready " & ChrW(8211) & " no DGN edits yet. Adjust options and click Generate mileposts.", ""
+    Enable "mpgen", True
+End Sub
+
+' Returns True when a measure was entered; v receives it
+Private Function MpMeasure(ByVal txt As String, ByVal hasEnd As Boolean, ByVal endpoint As Double, _
+                           ByVal what As String, ByRef v As Double) As Boolean
+    txt = Trim$(txt)
+    If Len(txt) = 0 Then Exit Function
+    If hasEnd Then
+        If txt = MpFmt(endpoint) Then v = endpoint: MpMeasure = True: Exit Function
+    End If
+    If Not IsNumeric(txt) Then Err.Raise vbObjectError + 900, "Mileposts", what & " mile must be a number: '" & txt & "'"
+    v = Val(txt)
+    MpMeasure = True
+End Function
+
+Private Function MpStyle() As Object
+    Dim st As Object, k As Variant
+    Set st = NewDict()
+    st("width_feet") = GetNum("mpwidth")
+    st("offset_feet") = GetNum("mpoffset")
+    st("text_feet") = GetNum("mptext")
+    st("side") = Ctl("mpside").Text
+    st("draw_county") = IsOn("mpdrawcounty")
+    st("label_coordinates") = IsOn("mpcoords")
+    For Each k In Array("road", "tick", "county")
+        st(k & "_level") = Trim$(Ctl("mplv_" & k).Text)
+        st(k & "_color") = mHex(k)
+        st(k & "_weight") = CLng(GetNum("mpw_" & k))
+    Next
+    Set MpStyle = st
+End Function
+
+Private Sub MpGenerateClick()
+    Dim st As Object, useB As Boolean, useE As Boolean, b As Double, e As Double, hasP As Boolean
+    Dim plan As Object, rep As Object, ids As Collection, zoomed As Boolean, k As Variant, s As String
+    Dim skipped As Long, num As Long, desc As String
+    On Error GoTo Bad
+    If mMpRoute Is Nothing Then Err.Raise vbObjectError + 900, "Mileposts", "Select a county, road and direction first."
+    RefreshGcs
+    Set st = MpStyle()
+    MpValidateStyle st
+    hasP = Not mMpPlan Is Nothing
+    If hasP Then
+        useB = MpMeasure(Ctl("mpbegin").Text, True, mMpPlan("begin"), "Begin", b)
+        useE = MpMeasure(Ctl("mpend").Text, True, mMpPlan("end"), "End", e)
+    Else
+        useB = MpMeasure(Ctl("mpbegin").Text, False, 0, "Begin", b)
+        useE = MpMeasure(Ctl("mpend").Text, False, 0, "End", e)
+    End If
+    On Error GoTo EH
+    MpSetBusy True
+    Set plan = MpPrepare(MpCountyRow(), mMpRoute, useB, b, useE, e)
+    CheckCancel
+    DgnBegin
+    Set rep = MpGenerate(plan, st)
+    DgnEnd
+    Set ids = rep("element_ids")
+    Set mLast = ids
+    Enable "undo", ids.Count > 0
+    On Error Resume Next
+    zoomed = ZoomToIds(ids)
+    On Error GoTo 0
+    s = "{" & vbLf
+    For Each k In rep.Keys
+        If k <> "element_ids" Then s = s & "  """ & k & """: " & JsonStr(rep(k)) & "," & vbLf
+    Next
+    If Right$(s, 2) = "," & vbLf Then s = Left$(s, Len(s) - 2) & vbLf
+    s = s & "}"
+    SetReport s
+    skipped = rep("skipped_measure_count")
+    MpSetBusy False
+    SetStatus ChrW(10003) & "  Mileposts: " & rep("markers") & " markers, " & rep("road_elements") & " road lines" & _
+              IIf(rep("replaced_elements") > 0, ", " & rep("replaced_elements") & " replaced", "") & _
+              IIf(skipped > 0, Dot() & skipped & " measures skipped (see report)", "") & _
+              IIf(zoomed, Dot() & "view zoomed to result", "") & ".", IIf(skipped > 0, "warn", "ok")
+    Exit Sub
+Bad:
+    SetStatus ChrW(9888) & "  " & Err.Description, "err"
+    Exit Sub
+EH:
+    num = Err.Number: desc = Err.Description
+    On Error Resume Next
+    DgnEnd
+    On Error GoTo 0
+    MpSetBusy False
+    If num = vbObjectError + 700 Then
+        SetReport desc
+        SetStatus desc, "warn"
+    Else
+        SetReport "Milepost generation stopped." & vbLf & vbLf & "Error " & (num - vbObjectError) & ": " & desc
+        SetStatus ChrW(9888) & "  Milepost generation stopped: " & Split(desc & vbLf, vbLf)(0), "err"
+    End If
+End Sub
+
+' =============================================================================== colour picker
+Private Function RgbToHex(ByVal c As Long) As String
+    RgbToHex = "#" & Right$("0" & Hex$(c And &HFF&), 2) & Right$("0" & Hex$((c \ &H100&) And &HFF&), 2) & _
+               Right$("0" & Hex$((c \ &H10000) And &HFF&), 2)
+End Function
+
+Private Sub PickColor(ByVal key As String)
+    Dim cc As CHOOSECOLOR_T, ok As Boolean, rgbv As Long, s As String
+    rgbv = HexToRgb(mHex(key))
+    On Error GoTo Fallback
+    cc.lStructSize = LenB(cc)
+    cc.hwndOwner = GetActiveWindow()
+    cc.rgbResult = rgbv
+    cc.lpCustColors = VarPtr(mCust(0))
+    cc.Flags = &H1 Or &H2          ' CC_RGBINIT Or CC_FULLOPEN
+    If ChooseColorW(cc) = 0 Then Exit Sub
+    rgbv = cc.rgbResult
+    ok = True
+    GoTo Apply
+Fallback:
+    s = InputBox("Line colour as #RRGGBB:", "Choose colour", mHex(key))
+    If Len(s) = 0 Then Exit Sub
+    If Left$(s, 1) <> "#" Then s = "#" & s
+    If Not IsHexColor(s) Then SetStatus "Colour must be #RRGGBB.", "warn": Exit Sub
+    rgbv = HexToRgb(s)
+    Resume Apply
+Apply:
+    mHex(key) = UCase$(RgbToHex(rgbv))
+    mFix("mpcol_" & key) = rgbv
+    Ctl("mpcol_" & key).ControlTipText = "Line colour " & mHex(key) & " " & ChrW(8211) & " click to change"
+    Paint Ctl("mpcol_" & key)
+End Sub
